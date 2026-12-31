@@ -1,0 +1,976 @@
+/// Bézier paths (`BezPath`), path elements (`PathEl`), path segments (`PathSeg`),
+/// zero-allocation segment iteration, flattening, winding, area, perimeter,
+/// line intersection, and subpath reversal matching `kurbo 0.13.2`.
+namespace kurbo
+
+// ===========================================================================
+// PathEl
+// ===========================================================================
+
+/// An element of a Bézier path.
+@derive(Copy, std.Eq, std.Show)
+pub enum PathEl {
+    MoveTo(Point),
+    LineTo(Point),
+    QuadTo(Point, Point),
+    CurveTo(Point, Point, Point),
+    ClosePath,
+}
+
+@inline
+pub fn PathEl.is_finite(me: PathEl) -> bool {
+    match me {
+        .MoveTo(p) => p.is_finite(),
+        .LineTo(p) => p.is_finite(),
+        .QuadTo(p1, p2) => p1.is_finite() && p2.is_finite(),
+        .CurveTo(p1, p2, p3) => p1.is_finite() && p2.is_finite() && p3.is_finite(),
+        .ClosePath => true,
+    }
+}
+
+@inline
+pub fn PathEl.is_nan(me: PathEl) -> bool {
+    match me {
+        .MoveTo(p) => p.is_nan(),
+        .LineTo(p) => p.is_nan(),
+        .QuadTo(p1, p2) => p1.is_nan() || p2.is_nan(),
+        .CurveTo(p1, p2, p3) => p1.is_nan() || p2.is_nan() || p3.is_nan(),
+        .ClosePath => false,
+    }
+}
+
+@inline
+pub fn PathEl.end_point(me: PathEl) -> Option<Point> {
+    match me {
+        .MoveTo(p) => .Some(p),
+        .LineTo(p) => .Some(p),
+        .QuadTo(_, p2) => .Some(p2),
+        .CurveTo(_, _, p3) => .Some(p3),
+        .ClosePath => .None,
+    }
+}
+
+@inline
+pub fn PathEl.transform(me: PathEl, affine: Affine) -> PathEl {
+    match me {
+        .MoveTo(p) => .MoveTo(affine.transform_point(p)),
+        .LineTo(p) => .LineTo(affine.transform_point(p)),
+        .QuadTo(p1, p2) => .QuadTo(affine.transform_point(p1), affine.transform_point(p2)),
+        .CurveTo(p1, p2, p3) => .CurveTo(
+            affine.transform_point(p1),
+            affine.transform_point(p2),
+            affine.transform_point(p3),
+        ),
+        .ClosePath => .ClosePath,
+    }
+}
+
+// ===========================================================================
+// PathSeg
+// ===========================================================================
+
+/// A standalone segment of a Bézier path.
+@derive(Copy, std.Eq, std.Show)
+pub enum PathSeg {
+    Line(Line),
+    Quad(QuadBez),
+    Cubic(CubicBez),
+}
+
+@inline
+pub fn PathSeg.eval(me: PathSeg, t: f64) -> Point {
+    match me {
+        .Line(l) => l.eval(t),
+        .Quad(q) => q.eval(t),
+        .Cubic(c) => c.eval(t),
+    }
+}
+
+@inline
+pub fn PathSeg.subsegment(me: PathSeg, range: RangeF64) -> PathSeg {
+    match me {
+        .Line(l) => .Line(l.subsegment(range)),
+        .Quad(q) => .Quad(q.subsegment(range)),
+        .Cubic(c) => .Cubic(c.subsegment(range)),
+    }
+}
+
+@inline
+pub fn PathSeg.subdivide(me: PathSeg) -> (PathSeg, PathSeg) {
+    match me {
+        .Line(l) => {
+            let (a, b) = l.subdivide()
+            (.Line(a), .Line(b))
+        },
+        .Quad(q) => {
+            let (a, b) = q.subdivide()
+            (.Quad(a), .Quad(b))
+        },
+        .Cubic(c) => {
+            let (a, b) = c.subdivide()
+            (.Cubic(a), .Cubic(b))
+        },
+    }
+}
+
+@inline
+pub fn PathSeg.start(me: PathSeg) -> Point {
+    match me {
+        .Line(l) => l.p0,
+        .Quad(q) => q.p0,
+        .Cubic(c) => c.p0,
+    }
+}
+
+@inline
+pub fn PathSeg.end(me: PathSeg) -> Point {
+    match me {
+        .Line(l) => l.p1,
+        .Quad(q) => q.p2,
+        .Cubic(c) => c.p3,
+    }
+}
+
+@inline
+pub fn PathSeg.arclen(me: PathSeg, accuracy: f64) -> f64 {
+    match me {
+        .Line(l) => l.arclen(accuracy),
+        .Quad(q) => q.arclen(accuracy),
+        .Cubic(c) => c.arclen(accuracy),
+    }
+}
+
+@inline
+pub fn PathSeg.inv_arclen(me: PathSeg, arclen: f64, accuracy: f64) -> f64 {
+    match me {
+        .Line(l) => l.inv_arclen(arclen, accuracy),
+        .Quad(q) => q.inv_arclen(arclen, accuracy),
+        .Cubic(c) => c.inv_arclen(arclen, accuracy),
+    }
+}
+
+@inline
+pub fn PathSeg.signed_area(me: PathSeg) -> f64 {
+    match me {
+        .Line(l) => l.signed_area(),
+        .Quad(q) => q.signed_area(),
+        .Cubic(c) => c.signed_area(),
+    }
+}
+
+@inline
+pub fn PathSeg.nearest(me: PathSeg, p: Point, accuracy: f64) -> Nearest {
+    match me {
+        .Line(l) => l.nearest(p, accuracy),
+        .Quad(q) => q.nearest(p, accuracy),
+        .Cubic(c) => c.nearest(p, accuracy),
+    }
+}
+
+@inline
+pub fn PathSeg.extrema(me: PathSeg) -> Roots4 {
+    match me {
+        .Line(l) => l.extrema(),
+        .Quad(q) => q.extrema(),
+        .Cubic(c) => c.extrema(),
+    }
+}
+
+@inline
+pub fn PathSeg.extrema_ranges(me: PathSeg) -> ExtremaRanges {
+    ExtremaRanges.from_extrema(me.extrema())
+}
+
+@inline
+pub fn PathSeg.bounding_box(me: PathSeg) -> Rect {
+    match me {
+        .Line(l) => l.bounding_box(),
+        .Quad(q) => q.bounding_box(),
+        .Cubic(c) => c.bounding_box(),
+    }
+}
+
+@inline
+pub fn PathSeg.as_path_el(me: PathSeg) -> PathEl {
+    match me {
+        .Line(l) => .LineTo(l.p1),
+        .Quad(q) => .QuadTo(q.p1, q.p2),
+        .Cubic(c) => .CurveTo(c.p1, c.p2, c.p3),
+    }
+}
+
+@inline
+pub fn PathSeg.reverse(me: PathSeg) -> PathSeg {
+    match me {
+        .Line(l) => .Line(Line.new(l.p1, l.p0)),
+        .Quad(q) => .Quad(QuadBez.new(q.p2, q.p1, q.p0)),
+        .Cubic(c) => .Cubic(CubicBez.new(c.p3, c.p2, c.p1, c.p0)),
+    }
+}
+
+@inline
+pub fn PathSeg.to_cubic(me: PathSeg) -> CubicBez {
+    match me {
+        .Line(l) => CubicBez.new(l.p0, l.p0, l.p1, l.p1),
+        .Quad(q) => q.raise(),
+        .Cubic(c) => c,
+    }
+}
+
+@inline
+pub fn PathSeg.is_finite(me: PathSeg) -> bool {
+    match me {
+        .Line(l) => l.is_finite(),
+        .Quad(q) => q.is_finite(),
+        .Cubic(c) => c.is_finite(),
+    }
+}
+
+@inline
+pub fn PathSeg.is_nan(me: PathSeg) -> bool {
+    match me {
+        .Line(l) => l.is_nan(),
+        .Quad(q) => q.is_nan(),
+        .Cubic(c) => c.is_nan(),
+    }
+}
+
+@inline
+pub fn PathSeg.transform(me: PathSeg, affine: Affine) -> PathSeg {
+    match me {
+        .Line(l) => .Line(l.transform(affine)),
+        .Quad(q) => .Quad(q.transform(affine)),
+        .Cubic(c) => .Cubic(c.transform(affine)),
+    }
+}
+
+priv fn PathSeg.winding_inner(me: PathSeg, p: Point) -> i32 {
+    let start = me.start()
+    let end = me.end()
+    let sign: i32 = if end.y > start.y {
+        if p.y < start.y || p.y >= end.y {
+            return 0i32
+        }
+        -1i32
+    } else if end.y < start.y {
+        if p.y < end.y || p.y >= start.y {
+            return 0i32
+        }
+        1i32
+    } else {
+        return 0i32
+    }
+    match me {
+        .Line(_) => {
+            if p.x < start.x.min(end.x) {
+                return 0i32
+            }
+            if p.x >= start.x.max(end.x) {
+                return sign
+            }
+            let a = end.y - start.y
+            let b = start.x - end.x
+            let c = a * start.x + b * start.y
+            if (a * p.x + b * p.y - c) * sign.to_f64() <= 0.0 {
+                sign
+            } else {
+                0i32
+            }
+        },
+        .Quad(quad) => {
+            let p1 = quad.p1
+            if p.x < start.x.min(end.x).min(p1.x) {
+                return 0i32
+            }
+            if p.x >= start.x.max(end.x).max(p1.x) {
+                return sign
+            }
+            let t = quad_solve_monotonic_for_y(quad, p.y)
+            let x = quad.eval(t).x
+            if p.x >= x { sign } else { 0i32 }
+        },
+        .Cubic(cubic) => {
+            let p1 = cubic.p1
+            let p2 = cubic.p2
+            if p.x < start.x.min(end.x).min(p1.x).min(p2.x) {
+                return 0i32
+            }
+            if p.x >= start.x.max(end.x).max(p1.x).max(p2.x) {
+                return sign
+            }
+            let t = cubic_solve_monotonic_for_y(cubic, p.y)
+            let x = cubic.eval(t).x
+            if p.x >= x { sign } else { 0i32 }
+        },
+    }
+}
+
+/// Winding number contribution of a single segment (ray cast to the left from `p`).
+pub fn PathSeg.winding(me: PathSeg, p: Point) -> i32 {
+    let ranges = me.extrema_ranges()
+    let total: i32 = 0i32
+    let i: u64 = 0u64
+    while i < ranges.len {
+        total += me.subsegment(ranges.items[i]).winding_inner(p)
+        i += 1u64
+    }
+    total
+}
+
+@inline
+priv fn quadratic_bez_coefs(x0: f64, x1: f64, x2: f64) -> (f64, f64, f64) {
+    (x0, 2.0 * x1 - 2.0 * x0, x2 - 2.0 * x1 + x0)
+}
+
+@inline
+priv fn cubic_bez_coefs(x0: f64, x1: f64, x2: f64, x3: f64) -> (f64, f64, f64, f64) {
+    (
+        x0,
+        3.0 * x1 - 3.0 * x0,
+        3.0 * x2 - 6.0 * x1 + 3.0 * x0,
+        x3 - 3.0 * x2 + 3.0 * x1 - x0,
+    )
+}
+
+/// Analytical intersections between `self` and `line` (zero heap allocations).
+pub fn PathSeg.intersect_line(me: PathSeg, line: Line) -> LineIntersections {
+    let eps: f64 = 1e-9
+    let p0 = line.p0
+    let p1 = line.p1
+    let dx = p1.x - p0.x
+    let dy = p1.y - p0.y
+    let result = LineIntersections.new()
+    match me {
+        .Line(l) => {
+            let det = dx * (l.p1.y - l.p0.y) - dy * (l.p1.x - l.p0.x)
+            if det.abs() < eps {
+                return result
+            }
+            let t = (dx * (p0.y - l.p0.y) - dy * (p0.x - l.p0.x)) / det
+            if t >= -eps && t <= 1.0 + eps {
+                let u = ((l.p0.x - p0.x) * (l.p1.y - l.p0.y)
+                    - (l.p0.y - p0.y) * (l.p1.x - l.p0.x)) / det
+                if u >= 0.0 && u <= 1.0 {
+                    result.push(LineIntersection.new(u, t))
+                }
+            }
+        },
+        .Quad(q) => {
+            let (px0, px1, px2) = quadratic_bez_coefs(q.p0.x, q.p1.x, q.p2.x)
+            let (py0, py1, py2) = quadratic_bez_coefs(q.p0.y, q.p1.y, q.p2.y)
+            let c0 = dy * (px0 - p0.x) - dx * (py0 - p0.y)
+            let c1 = dy * px1 - dx * py1
+            let c2 = dy * px2 - dx * py2
+            let invlen2 = 1.0 / (dx * dx + dy * dy)
+            let roots = solve_quadratic(c0, c1, c2)
+            let i: u64 = 0u64
+            while i < roots.len {
+                let t = roots.items[i]
+                if t >= -eps && t <= 1.0 + eps {
+                    let x = px0 + t * px1 + t * t * px2
+                    let y = py0 + t * py1 + t * t * py2
+                    let u = ((x - p0.x) * dx + (y - p0.y) * dy) * invlen2
+                    if u >= 0.0 && u <= 1.0 {
+                        result.push(LineIntersection.new(u, t))
+                    }
+                }
+                i += 1u64
+            }
+        },
+        .Cubic(c) => {
+            let (px0, px1, px2, px3) = cubic_bez_coefs(c.p0.x, c.p1.x, c.p2.x, c.p3.x)
+            let (py0, py1, py2, py3) = cubic_bez_coefs(c.p0.y, c.p1.y, c.p2.y, c.p3.y)
+            let c0 = dy * (px0 - p0.x) - dx * (py0 - p0.y)
+            let c1 = dy * px1 - dx * py1
+            let c2 = dy * px2 - dx * py2
+            let c3 = dy * px3 - dx * py3
+            let invlen2 = 1.0 / (dx * dx + dy * dy)
+            let roots = solve_cubic(c0, c1, c2, c3)
+            let i: u64 = 0u64
+            while i < roots.len {
+                let t = roots.items[i]
+                if t >= -eps && t <= 1.0 + eps {
+                    let t2 = t * t
+                    let t3 = t2 * t
+                    let x = px0 + t * px1 + t2 * px2 + t3 * px3
+                    let y = py0 + t * py1 + t2 * py2 + t3 * py3
+                    let u = ((x - p0.x) * dx + (y - p0.y) * dy) * invlen2
+                    if u >= 0.0 && u <= 1.0 {
+                        result.push(LineIntersection.new(u, t))
+                    }
+                }
+                i += 1u64
+            }
+        },
+    }
+    result
+}
+
+// ===========================================================================
+// BezPath
+// ===========================================================================
+
+/// A Bézier path made of `PathEl` commands (lines, quadratics, cubics, subpaths).
+@derive(std.Eq, std.Show)
+pub struct BezPath {
+    priv els: Vec<PathEl>,
+}
+
+pub fn BezPath.new() -> BezPath {
+    BezPath { els: Vec.new<PathEl>() }
+}
+
+pub fn BezPath.with_capacity(cap: u64) -> BezPath {
+    BezPath { els: Vec.with_capacity<PathEl>(cap) }
+}
+
+pub fn BezPath.from_vec(move v: Vec<PathEl>) -> BezPath {
+    BezPath { els: move v }
+}
+
+/// Construct a `BezPath` from a slice of `PathSeg`s, inserting `MoveTo` only at discontinuities.
+pub fn BezPath.from_path_segments(segs: [PathSeg]) -> BezPath {
+    let n = segs.len()
+    let els = Vec.with_capacity<PathEl>(n + 1u64)
+    let has_pos: bool = false
+    let cur_pos = Point.ZERO
+    let i: u64 = 0u64
+    while i < n {
+        let seg = segs[i]
+        let start = seg.start()
+        if !has_pos || start != cur_pos {
+            els.push(.MoveTo(start))
+        }
+        match seg {
+            .Line(l) => els.push(.LineTo(l.p1)),
+            .Quad(q) => els.push(.QuadTo(q.p1, q.p2)),
+            .Cubic(c) => els.push(.CurveTo(c.p1, c.p2, c.p3)),
+        }
+        has_pos = true
+        cur_pos = seg.end()
+        i += 1u64
+    }
+    BezPath { els: move els }
+}
+
+@inline
+pub fn BezPath.len(me: BezPath) -> u64 {
+    me.els.len()
+}
+
+pub fn BezPath.elements(me: BezPath) -> [PathEl] {
+    me.els.view_of()
+}
+
+pub fn BezPath.into_elements(move me: BezPath) -> Vec<PathEl> {
+    me.els
+}
+
+pub fn BezPath.clear(mut me: BezPath) {
+    me.els.clear()
+}
+
+pub fn BezPath.truncate(mut me: BezPath, len: u64) {
+    me.els.truncate(len)
+}
+
+pub fn BezPath.pop(mut me: BezPath) -> Option<PathEl> {
+    if me.els.len() == 0u64 {
+        return .None
+    }
+    let popped: Option<PathEl> = try {
+        .Some(me.els.pop()?)
+    } catch {
+        NotFound {} => .None,
+    }
+    popped
+}
+
+pub fn BezPath.push(mut me: BezPath, el: PathEl) {
+    me.els.push(el)
+}
+
+pub fn BezPath.move_to(mut me: BezPath, p: Point) {
+    me.els.push(.MoveTo(p))
+}
+
+pub fn BezPath.line_to(mut me: BezPath, p: Point) {
+    me.els.push(.LineTo(p))
+}
+
+pub fn BezPath.quad_to(mut me: BezPath, p1: Point, p2: Point) {
+    me.els.push(.QuadTo(p1, p2))
+}
+
+pub fn BezPath.curve_to(mut me: BezPath, p1: Point, p2: Point, p3: Point) {
+    me.els.push(.CurveTo(p1, p2, p3))
+}
+
+pub fn BezPath.close_path(mut me: BezPath) {
+    me.els.push(.ClosePath)
+}
+
+pub fn BezPath.extend(mut me: BezPath, other: BezPath) {
+    let i: u64 = 0u64
+    let n = other.els.len()
+    while i < n {
+        me.els.push(other.els[i])
+        i += 1u64
+    }
+}
+
+/// Returns `true` if the path contains no drawable segments (only `MoveTo` / `ClosePath` or empty).
+pub fn BezPath.is_empty(me: BezPath) -> bool {
+    let i: u64 = 0u64
+    let n = me.els.len()
+    while i < n {
+        match me.els[i] {
+            .MoveTo(_) | .ClosePath => {},
+            _ => return false,
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Apply an affine transformation to all path elements in place (zero heap allocations).
+pub fn BezPath.apply_affine(mut me: BezPath, affine: Affine) {
+    let n = me.els.len()
+    let i: u64 = 0u64
+    while i < n {
+        let el = me.els[i]
+        me.els[i] = el.transform(affine)
+        i += 1u64
+    }
+}
+
+/// Return a transformed copy of this path.
+pub fn BezPath.transform(me: BezPath, affine: Affine) -> BezPath {
+    let n = me.els.len()
+    let out = Vec.with_capacity<PathEl>(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(me.els[i].transform(affine))
+        i += 1u64
+    }
+    BezPath { els: move out }
+}
+
+pub fn BezPath.is_finite(me: BezPath) -> bool {
+    let i: u64 = 0u64
+    let n = me.els.len()
+    while i < n {
+        if !me.els[i].is_finite() {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+pub fn BezPath.is_nan(me: BezPath) -> bool {
+    let i: u64 = 0u64
+    let n = me.els.len()
+    while i < n {
+        if me.els[i].is_nan() {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Conservative bounding box of all control points (zero heap allocations).
+pub fn BezPath.control_box(me: BezPath) -> Rect {
+    let has_box: bool = false
+    let cbox = Rect.ZERO
+    let i: u64 = 0u64
+    let n = me.els.len()
+    while i < n {
+        match me.els[i] {
+            .MoveTo(p0) | .LineTo(p0) => {
+                cbox = if has_box { cbox.union_pt(p0) } else { Rect.from_points(p0, p0) }
+                has_box = true
+            },
+            .QuadTo(p0, p1) => {
+                cbox = if has_box { cbox.union_pt(p0) } else { Rect.from_points(p0, p0) }
+                cbox = cbox.union_pt(p1)
+                has_box = true
+            },
+            .CurveTo(p0, p1, p2) => {
+                cbox = if has_box { cbox.union_pt(p0) } else { Rect.from_points(p0, p0) }
+                cbox = cbox.union_pt(p1).union_pt(p2)
+                has_box = true
+            },
+            .ClosePath => {},
+        }
+        i += 1u64
+    }
+    cbox
+}
+
+/// Current pen position, handling `ClosePath` by walking back to the subpath's start.
+pub fn BezPath.current_position(me: BezPath) -> Option<Point> {
+    let n = me.els.len()
+    if n == 0u64 {
+        return .None
+    }
+    match me.els[n - 1u64] {
+        .MoveTo(p) => .Some(p),
+        .LineTo(p) => .Some(p),
+        .QuadTo(_, p2) => .Some(p2),
+        .CurveTo(_, _, p3) => .Some(p3),
+        .ClosePath => {
+            // Walk backward skipping the trailing ClosePath until another ClosePath or index 0.
+            let found: Option<Point> = .None
+            let idx = n - 1u64
+            while idx > 0u64 {
+                idx -= 1u64
+                let el = me.els[idx]
+                if el is .ClosePath {
+                    break
+                }
+                found = el.end_point()
+            }
+            found
+        },
+    }
+}
+
+/// Get the segment ending at element index `ix` (1-indexed), matching `kurbo::BezPath::get_seg`.
+pub fn BezPath.get_seg(me: BezPath, ix: u64) -> Option<PathSeg> {
+    if ix == 0u64 || ix >= me.els.len() {
+        return .None
+    }
+    let last = match me.els[ix - 1u64] {
+        .MoveTo(p) => p,
+        .LineTo(p) => p,
+        .QuadTo(_, p2) => p2,
+        .CurveTo(_, _, p3) => p3,
+        .ClosePath => return .None,
+    }
+    match me.els[ix] {
+        .LineTo(p) => .Some(.Line(Line.new(last, p))),
+        .QuadTo(p1, p2) => .Some(.Quad(QuadBez.new(last, p1, p2))),
+        .CurveTo(p1, p2, p3) => .Some(.Cubic(CubicBez.new(last, p1, p2, p3))),
+        .ClosePath => {
+            let j = ix
+            while j > 0u64 {
+                j -= 1u64
+                if me.els[j] is .MoveTo(start) {
+                    if start != last {
+                        return .Some(.Line(Line.new(last, start)))
+                    }
+                    return .None
+                }
+            }
+            .None
+        },
+        .MoveTo(_) => .None,
+    }
+}
+
+/// Iterate every `PathSeg` in a slice of `PathEl` without heap allocations.
+pub fn for_each_segment(els: [PathEl], cb: (PathSeg) -> ()) {
+    let has_start: bool = false
+    let start = Point.ZERO
+    let last = Point.ZERO
+    let i: u64 = 0u64
+    let n = els.len()
+    while i < n {
+        let el = els[i]
+        if !has_start {
+            match el {
+                .MoveTo(p) => {
+                    start = p
+                    last = p
+                    has_start = true
+                },
+                .LineTo(p) => {
+                    start = p
+                    last = p
+                    has_start = true
+                },
+                .QuadTo(_, p2) => {
+                    start = p2
+                    last = p2
+                    has_start = true
+                },
+                .CurveTo(_, _, p3) => {
+                    start = p3
+                    last = p3
+                    has_start = true
+                },
+                .ClosePath => {
+                    // Ignore leading ClosePath gracefully without trapping.
+                    i += 1u64
+                    continue
+                },
+            }
+        }
+        match el {
+            .MoveTo(p) => {
+                start = p
+                last = p
+            },
+            .LineTo(p) => {
+                let prev = last
+                last = p
+                cb(.Line(Line.new(prev, p)))
+            },
+            .QuadTo(p1, p2) => {
+                let prev = last
+                last = p2
+                cb(.Quad(QuadBez.new(prev, p1, p2)))
+            },
+            .CurveTo(p1, p2, p3) => {
+                let prev = last
+                last = p3
+                cb(.Cubic(CubicBez.new(prev, p1, p2, p3)))
+            },
+            .ClosePath => {
+                if last != start {
+                    let prev = last
+                    last = start
+                    cb(.Line(Line.new(prev, start)))
+                }
+            },
+        }
+        i += 1u64
+    }
+}
+
+/// Iterate every segment of `self` without heap allocation.
+pub fn BezPath.for_each_segment(me: BezPath, cb: (PathSeg) -> ()) {
+    for_each_segment(me.els.view_of(), cb)
+}
+
+/// Count the segments of `self` without allocating.
+pub fn BezPath.segment_count(me: BezPath) -> u64 {
+    let cnt: u64 = 0u64
+    me.for_each_segment { _ => cnt += 1u64 }
+    cnt
+}
+
+/// Collect all segments of `self` into a `Vec<PathSeg>`.
+pub fn BezPath.segments(me: BezPath) -> Vec<PathSeg> {
+    let out = Vec.with_capacity<PathSeg>(me.els.len())
+    me.for_each_segment { seg => out.push(seg) }
+    out
+}
+
+/// Signed area of the path via Green's theorem (zero heap allocations).
+pub fn BezPath.area(me: BezPath) -> f64 {
+    let total: f64 = 0.0
+    me.for_each_segment { seg => total += seg.signed_area() }
+    total
+}
+
+/// Total perimeter of the path to within `accuracy` per segment (zero heap allocations).
+pub fn BezPath.perimeter(me: BezPath, accuracy: f64) -> f64 {
+    let total: f64 = 0.0
+    me.for_each_segment { seg => total += seg.arclen(accuracy) }
+    total
+}
+
+/// Winding number of `pt` relative to `self` (zero heap allocations).
+pub fn BezPath.winding(me: BezPath, pt: Point) -> i32 {
+    let total: i32 = 0i32
+    me.for_each_segment { seg => total += seg.winding(pt) }
+    total
+}
+
+/// Non-zero winding containment test (zero heap allocations).
+@inline
+pub fn BezPath.contains(me: BezPath, pt: Point) -> bool {
+    me.winding(pt) != 0i32
+}
+
+/// Tight axis-aligned bounding box of `self` computed via curve extrema (zero heap allocations).
+pub fn BezPath.bounding_box(me: BezPath) -> Rect {
+    let has_bb: bool = false
+    let bb = Rect.ZERO
+    me.for_each_segment { seg =>
+        let seg_bb = seg.bounding_box()
+        if has_bb {
+            bb = bb.union(seg_bb)
+        } else {
+            bb = seg_bb
+            has_bb = true
+        }
+    }
+    bb
+}
+
+/// Flatten a slice of `PathEl` into polyline `PathEl`s (zero heap allocations).
+pub fn flatten(els: [PathEl], tolerance: f64, cb: (PathEl) -> ()) {
+    let sqrt_tol = tolerance.sqrt()
+    let has_last: bool = false
+    let last_pt = Point.ZERO
+    let i: u64 = 0u64
+    let n = els.len()
+    while i < n {
+        match els[i] {
+            .MoveTo(p) => {
+                has_last = true
+                last_pt = p
+                cb(.MoveTo(p))
+            },
+            .LineTo(p) => {
+                has_last = true
+                last_pt = p
+                cb(.LineTo(p))
+            },
+            .QuadTo(p1, p2) => {
+                if has_last {
+                    quad_flatten_segments(QuadBez.new(last_pt, p1, p2), sqrt_tol, cb)
+                }
+                has_last = true
+                last_pt = p2
+            },
+            .CurveTo(p1, p2, p3) => {
+                if has_last {
+                    cubic_flatten_segments(CubicBez.new(last_pt, p1, p2, p3), tolerance, sqrt_tol, cb)
+                }
+                has_last = true
+                last_pt = p3
+            },
+            .ClosePath => {
+                has_last = false
+                cb(.ClosePath)
+            },
+        }
+        i += 1u64
+    }
+}
+
+/// Flatten `self` into polyline `PathEl`s via callback (zero heap allocations).
+pub fn BezPath.flatten(me: BezPath, tolerance: f64, cb: (PathEl) -> ()) {
+    flatten(me.els.view_of(), tolerance, cb)
+}
+
+/// Flatten `self` into a caller-provided reusable `Vec<PathEl>` buffer (clears `out` first).
+pub fn BezPath.flatten_into(me: BezPath, tolerance: f64, mut out: Vec<PathEl>) {
+    out.clear()
+    me.flatten(tolerance) { el => out.push(el) }
+}
+
+priv fn reverse_subpath(start_pt: Point, els: [PathEl], from_ix: u64, to_ix: u64, mut reversed: BezPath) {
+    let end_pt: Point = if to_ix > from_ix {
+        els[to_ix - 1u64].end_point() ?? start_pt
+    } else {
+        start_pt
+    }
+    reversed.push(.MoveTo(end_pt))
+    let ix = to_ix
+    while ix > from_ix {
+        ix -= 1u64
+        let next_end: Point = if ix > from_ix {
+            els[ix - 1u64].end_point() ?? start_pt
+        } else {
+            start_pt
+        }
+        match els[ix] {
+            .LineTo(_) => reversed.push(.LineTo(next_end)),
+            .QuadTo(c0, _) => reversed.push(.QuadTo(c0, next_end)),
+            .CurveTo(c0, c1, _) => reversed.push(.CurveTo(c1, c0, next_end)),
+            _ => {},
+        }
+    }
+}
+
+/// Return a new path with the winding direction of all subpaths reversed.
+/// Matches `kurbo::BezPath::reverse_subpaths`.
+pub fn BezPath.reverse_subpaths(me: BezPath) -> BezPath {
+    let els = me.els.view_of()
+    let n = els.len()
+    let start_ix: u64 = 1u64
+    let start_pt = Point.ZERO
+    let reversed = BezPath.with_capacity(n)
+    let pending_move: bool = false
+    let ix: u64 = 0u64
+    while ix < n {
+        match els[ix] {
+            .MoveTo(pt) => {
+                if pending_move {
+                    reversed.push(.MoveTo(start_pt))
+                }
+                if start_ix < ix {
+                    reverse_subpath(start_pt, els, start_ix, ix, mut reversed)
+                }
+                pending_move = true
+                start_pt = pt
+                start_ix = ix + 1u64
+            },
+            .ClosePath => {
+                if start_ix <= ix {
+                    reverse_subpath(start_pt, els, start_ix, ix, mut reversed)
+                }
+                reversed.push(.ClosePath)
+                start_ix = ix + 1u64
+                pending_move = false
+            },
+            _ => {
+                pending_move = false
+            },
+        }
+        ix += 1u64
+    }
+    if start_ix < n {
+        reverse_subpath(start_pt, els, start_ix, n, mut reversed)
+    } else if pending_move {
+        reversed.push(.MoveTo(start_pt))
+    }
+    reversed
+}
+
+/// Return a list of `(start_index, end_index)` slices for each subpath in `self`.
+pub fn BezPath.subpath_ranges(me: BezPath) -> Vec<(u64, u64)> {
+    let els = me.els.view_of()
+    let n = els.len()
+    let out = Vec.new<(u64, u64)>()
+    let i: u64 = 0u64
+    while i < n {
+        let start = i
+        i += 1u64
+        while i < n && !(els[i] is .MoveTo(_)) {
+            i += 1u64
+        }
+        out.push((start, i))
+    }
+    out
+}
+
+/// Return a new path with all open subpaths closed with `PathEl.ClosePath`.
+pub fn BezPath.close_all_subpaths(me: BezPath) -> BezPath {
+    let els = me.els.view_of()
+    let n = els.len()
+    let out = BezPath.with_capacity(n + 2u64)
+    let in_subpath: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        let el = els[i]
+        match el {
+            .MoveTo(pt) => {
+                if in_subpath {
+                    out.push(.ClosePath)
+                }
+                out.push(.MoveTo(pt))
+                in_subpath = true
+            },
+            .ClosePath => {
+                out.push(.ClosePath)
+                in_subpath = false
+            },
+            _ => {
+                out.push(el)
+                in_subpath = true
+            },
+        }
+        i += 1u64
+    }
+    if in_subpath {
+        out.push(.ClosePath)
+    }
+    out
+}

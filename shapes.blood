@@ -1,0 +1,1461 @@
+/// 2D geometric shapes: `Rect`, `RoundedRectRadii`, `RoundedRect`, `Circle`, `CircleSegment`,
+/// `Ellipse`, `Triangle`, `Line`, and `ConstPoint` matching `kurbo 0.13.2`.
+namespace kurbo
+
+// ===========================================================================
+// Rect
+// ===========================================================================
+
+/// An axis-aligned 2D rectangle.
+@derive(Copy, std.Eq, std.Show)
+pub struct Rect {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+pub const Rect.ZERO: Rect = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+
+@inline
+pub fn Rect.new(x0: f64, y0: f64, x1: f64, y1: f64) -> Rect {
+    Rect { x0, y0, x1, y1 }
+}
+
+@inline
+pub fn Rect.from_points(p0: Point, p1: Point) -> Rect {
+    Rect.new(p0.x, p0.y, p1.x, p1.y).abs()
+}
+
+@inline
+pub fn Rect.from_origin_size(origin: Point, size: Size) -> Rect {
+    Rect.from_points(origin, origin.add_vec(size.to_vec2()))
+}
+
+@inline
+pub fn Rect.from_center_size(center: Point, size: Size) -> Rect {
+    let half = size.mul(0.5)
+    Rect {
+        x0: center.x - half.width,
+        y0: center.y - half.height,
+        x1: center.x + half.width,
+        y1: center.y + half.height,
+    }
+}
+
+@inline
+pub fn Rect.with_origin(me: Rect, origin: Point) -> Rect {
+    Rect.from_origin_size(origin, me.size())
+}
+
+@inline
+pub fn Rect.with_size(me: Rect, size: Size) -> Rect {
+    Rect.from_origin_size(me.origin(), size)
+}
+
+@inline
+pub fn Rect.inset(me: Rect, insets: Insets) -> Rect {
+    let r = me.abs()
+    Rect {
+        x0: r.x0 - insets.x0,
+        y0: r.y0 - insets.y0,
+        x1: r.x1 + insets.x1,
+        y1: r.y1 + insets.y1,
+    }
+}
+
+@inline
+pub fn Rect.inset_uniform(me: Rect, d: f64) -> Rect {
+    me.inset(Insets.uniform(d))
+}
+
+@inline
+pub fn Rect.sub_insets(me: Rect, insets: Insets) -> Rect {
+    me.inset(insets.neg())
+}
+
+@inline
+pub fn Rect.width(me: Rect) -> f64 {
+    me.x1 - me.x0
+}
+
+@inline
+pub fn Rect.height(me: Rect) -> f64 {
+    me.y1 - me.y0
+}
+
+@inline
+pub fn Rect.min_x(me: Rect) -> f64 {
+    me.x0.min(me.x1)
+}
+
+@inline
+pub fn Rect.max_x(me: Rect) -> f64 {
+    me.x0.max(me.x1)
+}
+
+@inline
+pub fn Rect.min_y(me: Rect) -> f64 {
+    me.y0.min(me.y1)
+}
+
+@inline
+pub fn Rect.max_y(me: Rect) -> f64 {
+    me.y0.max(me.y1)
+}
+
+@inline
+pub fn Rect.origin(me: Rect) -> Point {
+    Point { x: me.x0, y: me.y0 }
+}
+
+@inline
+pub fn Rect.size(me: Rect) -> Size {
+    Size { width: me.width(), height: me.height() }
+}
+
+@inline
+pub fn Rect.area(me: Rect) -> f64 {
+    me.width() * me.height()
+}
+
+@inline
+pub fn Rect.is_zero_area(me: Rect) -> bool {
+    me.area() == 0.0
+}
+
+@inline
+pub fn Rect.center(me: Rect) -> Point {
+    Point { x: 0.5 * (me.x0 + me.x1), y: 0.5 * (me.y0 + me.y1) }
+}
+
+@inline
+pub fn Rect.contains(me: Rect, point: Point) -> bool {
+    point.x >= me.x0 && point.x < me.x1 && point.y >= me.y0 && point.y < me.y1
+}
+
+@inline
+pub fn Rect.abs(me: Rect) -> Rect {
+    Rect {
+        x0: me.x0.min(me.x1),
+        y0: me.y0.min(me.y1),
+        x1: me.x0.max(me.x1),
+        y1: me.y0.max(me.y1),
+    }
+}
+
+@inline
+pub fn Rect.union(me: Rect, other: Rect) -> Rect {
+    Rect {
+        x0: me.x0.min(other.x0),
+        y0: me.y0.min(other.y0),
+        x1: me.x1.max(other.x1),
+        y1: me.y1.max(other.y1),
+    }
+}
+
+@inline
+pub fn Rect.union_pt(me: Rect, pt: Point) -> Rect {
+    Rect {
+        x0: me.x0.min(pt.x),
+        y0: me.y0.min(pt.y),
+        x1: me.x1.max(pt.x),
+        y1: me.y1.max(pt.y),
+    }
+}
+
+@inline
+pub fn Rect.intersect(me: Rect, other: Rect) -> Rect {
+    let x0 = me.x0.max(other.x0)
+    let y0 = me.y0.max(other.y0)
+    let x1 = me.x1.min(other.x1)
+    let y1 = me.y1.min(other.y1)
+    Rect { x0, y0, x1: x1.max(x0), y1: y1.max(y0) }
+}
+
+@inline
+pub fn Rect.overlaps(me: Rect, other: Rect) -> bool {
+    me.x0 <= other.x1 && me.x1 >= other.x0 && me.y0 <= other.y1 && me.y1 >= other.y0
+}
+
+@inline
+pub fn Rect.contains_rect(me: Rect, other: Rect) -> bool {
+    me.x0 <= other.x0 && me.y0 <= other.y0 && me.x1 >= other.x1 && me.y1 >= other.y1
+}
+
+@inline
+pub fn Rect.inflate(me: Rect, width: f64, height: f64) -> Rect {
+    Rect {
+        x0: me.x0 - width,
+        y0: me.y0 - height,
+        x1: me.x1 + width,
+        y1: me.y1 + height,
+    }
+}
+
+@inline
+pub fn Rect.round(me: Rect) -> Rect {
+    Rect {
+        x0: me.x0.round(),
+        y0: me.y0.round(),
+        x1: me.x1.round(),
+        y1: me.y1.round(),
+    }
+}
+
+@inline
+pub fn Rect.ceil(me: Rect) -> Rect {
+    Rect {
+        x0: me.x0.ceil(),
+        y0: me.y0.ceil(),
+        x1: me.x1.ceil(),
+        y1: me.y1.ceil(),
+    }
+}
+
+@inline
+pub fn Rect.floor(me: Rect) -> Rect {
+    Rect {
+        x0: me.x0.floor(),
+        y0: me.y0.floor(),
+        x1: me.x1.floor(),
+        y1: me.y1.floor(),
+    }
+}
+
+@inline
+pub fn Rect.expand(me: Rect) -> Rect {
+    let (x0, x1) = if me.x0 < me.x1 {
+        (me.x0.floor(), me.x1.ceil())
+    } else {
+        (me.x0.ceil(), me.x1.floor())
+    }
+    let (y0, y1) = if me.y0 < me.y1 {
+        (me.y0.floor(), me.y1.ceil())
+    } else {
+        (me.y0.ceil(), me.y1.floor())
+    }
+    Rect { x0, y0, x1, y1 }
+}
+
+@inline
+pub fn Rect.trunc(me: Rect) -> Rect {
+    let (x0, x1) = if me.x0 < me.x1 {
+        (me.x0.ceil(), me.x1.floor())
+    } else {
+        (me.x0.floor(), me.x1.ceil())
+    }
+    let (y0, y1) = if me.y0 < me.y1 {
+        (me.y0.ceil(), me.y1.floor())
+    } else {
+        (me.y0.floor(), me.y1.ceil())
+    }
+    Rect { x0, y0, x1, y1 }
+}
+
+@inline
+pub fn Rect.scale_from_origin(me: Rect, factor: f64) -> Rect {
+    Rect {
+        x0: me.x0 * factor,
+        y0: me.y0 * factor,
+        x1: me.x1 * factor,
+        y1: me.y1 * factor,
+    }
+}
+
+@inline
+pub fn Rect.to_rounded_rect(me: Rect, radii: RoundedRectRadii) -> RoundedRect {
+    RoundedRect.from_rect(me, radii)
+}
+
+@inline
+pub fn Rect.to_ellipse(me: Rect) -> Ellipse {
+    Ellipse.from_rect(me)
+}
+
+@inline
+pub fn Rect.aspect_ratio_width(me: Rect) -> f64 {
+    me.size().aspect_ratio_width()
+}
+
+pub fn Rect.inscribed_rect_with_aspect_ratio(me: Rect, aspect_ratio: f64) -> Rect {
+    let sz = me.size()
+    let self_aspect = sz.aspect_ratio_width()
+    if self_aspect.is_nan() || (self_aspect - aspect_ratio).abs() < 1e-9 {
+        me
+    } else if self_aspect.abs() < aspect_ratio.abs() {
+        let new_height = sz.width * (1.0 / aspect_ratio)
+        let gap = (sz.height - new_height) * 0.5
+        Rect.new(me.x0, me.y0 + gap, me.x1, me.y1 - gap)
+    } else {
+        let new_width = sz.height * aspect_ratio
+        let gap = (sz.width - new_width) * 0.5
+        Rect.new(me.x0 + gap, me.y0, me.x1 - gap, me.y1)
+    }
+}
+
+@inline
+pub fn Rect.is_finite(me: Rect) -> bool {
+    me.x0.is_finite() && me.x1.is_finite() && me.y0.is_finite() && me.y1.is_finite()
+}
+
+@inline
+pub fn Rect.is_nan(me: Rect) -> bool {
+    me.x0.is_nan() || me.y0.is_nan() || me.x1.is_nan() || me.y1.is_nan()
+}
+
+@inline
+pub fn Rect.get_coords(me: Rect, axis: Axis) -> (f64, f64) {
+    match axis {
+        .Horizontal => (me.x0, me.x1),
+        .Vertical => (me.y0, me.y1),
+    }
+}
+
+@inline
+pub fn Rect.set_coords(mut me: Rect, axis: Axis, v0: f64, v1: f64) {
+    match axis {
+        .Horizontal => {
+            me.x0 = v0
+            me.x1 = v1
+        },
+        .Vertical => {
+            me.y0 = v0
+            me.y1 = v1
+        },
+    }
+}
+
+@inline
+pub fn Rect.add_vec(me: Rect, v: Vec2) -> Rect {
+    Rect { x0: me.x0 + v.x, y0: me.y0 + v.y, x1: me.x1 + v.x, y1: me.y1 + v.y }
+}
+
+@inline
+pub fn Rect.sub_vec(me: Rect, v: Vec2) -> Rect {
+    Rect { x0: me.x0 - v.x, y0: me.y0 - v.y, x1: me.x1 - v.x, y1: me.y1 - v.y }
+}
+
+@inline
+pub fn Rect.sub_rect(me: Rect, other: Rect) -> Insets {
+    Insets {
+        x0: other.x0 - me.x0,
+        y0: other.y0 - me.y0,
+        x1: me.x1 - other.x1,
+        y1: me.y1 - other.y1,
+    }
+}
+
+@inline
+pub fn Rect.perimeter(me: Rect, _accuracy: f64) -> f64 {
+    2.0 * (me.width().abs() + me.height().abs())
+}
+
+@inline
+pub fn Rect.winding(me: Rect, pt: Point) -> i32 {
+    let xmin = me.x0.min(me.x1)
+    let xmax = me.x0.max(me.x1)
+    let ymin = me.y0.min(me.y1)
+    let ymax = me.y0.max(me.y1)
+    if pt.x >= xmin && pt.x < xmax && pt.y >= ymin && pt.y < ymax {
+        let flip = (me.x1 > me.x0) != (me.y1 > me.y0)
+        if flip { -1i32 } else { 1i32 }
+    } else {
+        0i32
+    }
+}
+
+@inline
+pub fn Rect.bounding_box(me: Rect) -> Rect {
+    me.abs()
+}
+
+pub fn Rect.to_path(me: Rect, _tolerance: f64) -> BezPath {
+    let p = BezPath.with_capacity(5u64)
+    p.move_to(Point.new(me.x0, me.y0))
+    p.line_to(Point.new(me.x1, me.y0))
+    p.line_to(Point.new(me.x1, me.y1))
+    p.line_to(Point.new(me.x0, me.y1))
+    p.close_path()
+    p
+}
+
+// ===========================================================================
+// RoundedRectRadii & RoundedRect
+// ===========================================================================
+
+/// Corner radii for a `RoundedRect`, clockwise from top-left.
+@derive(Copy, std.Eq, std.Show)
+pub struct RoundedRectRadii {
+    pub top_left: f64,
+    pub top_right: f64,
+    pub bottom_right: f64,
+    pub bottom_left: f64,
+}
+
+@inline
+pub fn RoundedRectRadii.new(
+    top_left: f64,
+    top_right: f64,
+    bottom_right: f64,
+    bottom_left: f64,
+) -> RoundedRectRadii {
+    RoundedRectRadii { top_left, top_right, bottom_right, bottom_left }
+}
+
+@inline
+pub fn RoundedRectRadii.from_single_radius(r: f64) -> RoundedRectRadii {
+    RoundedRectRadii { top_left: r, top_right: r, bottom_right: r, bottom_left: r }
+}
+
+@inline
+pub fn RoundedRectRadii.abs(me: RoundedRectRadii) -> RoundedRectRadii {
+    RoundedRectRadii {
+        top_left: me.top_left.abs(),
+        top_right: me.top_right.abs(),
+        bottom_right: me.bottom_right.abs(),
+        bottom_left: me.bottom_left.abs(),
+    }
+}
+
+@inline
+pub fn RoundedRectRadii.clamp(me: RoundedRectRadii, max_r: f64) -> RoundedRectRadii {
+    RoundedRectRadii {
+        top_left: me.top_left.min(max_r),
+        top_right: me.top_right.min(max_r),
+        bottom_right: me.bottom_right.min(max_r),
+        bottom_left: me.bottom_left.min(max_r),
+    }
+}
+
+@inline
+pub fn RoundedRectRadii.is_finite(me: RoundedRectRadii) -> bool {
+    me.top_left.is_finite()
+        && me.top_right.is_finite()
+        && me.bottom_right.is_finite()
+        && me.bottom_left.is_finite()
+}
+
+@inline
+pub fn RoundedRectRadii.is_nan(me: RoundedRectRadii) -> bool {
+    me.top_left.is_nan()
+        || me.top_right.is_nan()
+        || me.bottom_right.is_nan()
+        || me.bottom_left.is_nan()
+}
+
+@inline
+pub fn RoundedRectRadii.as_single_radius(me: RoundedRectRadii) -> Option<f64> {
+    let eps = 1e-9
+    if (me.top_left - me.top_right).abs() < eps
+        && (me.top_right - me.bottom_right).abs() < eps
+        && (me.bottom_right - me.bottom_left).abs() < eps
+    {
+        .Some(me.top_left)
+    } else {
+        .None
+    }
+}
+
+/// A rectangle with rounded corners (non-negative dimensions and clamped radii).
+@derive(Copy, std.Eq, std.Show)
+pub struct RoundedRect {
+    priv rect: Rect,
+    priv radii: RoundedRectRadii,
+}
+
+@inline
+pub fn RoundedRect.from_rect(rect: Rect, radii: RoundedRectRadii) -> RoundedRect {
+    let r = rect.abs()
+    let shortest = r.width().min(r.height())
+    let clamped = radii.abs().clamp(shortest / 2.0)
+    RoundedRect { rect: r, radii: clamped }
+}
+
+@inline
+pub fn RoundedRect.new(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    radii: RoundedRectRadii,
+) -> RoundedRect {
+    RoundedRect.from_rect(Rect.new(x0, y0, x1, y1), radii)
+}
+
+@inline
+pub fn RoundedRect.new_uniform(x0: f64, y0: f64, x1: f64, y1: f64, radius: f64) -> RoundedRect {
+    RoundedRect.from_rect(Rect.new(x0, y0, x1, y1), RoundedRectRadii.from_single_radius(radius))
+}
+
+@inline
+pub fn RoundedRect.from_points(p0: Point, p1: Point, radii: RoundedRectRadii) -> RoundedRect {
+    Rect.from_points(p0, p1).to_rounded_rect(radii)
+}
+
+@inline
+pub fn RoundedRect.from_origin_size(
+    origin: Point,
+    size: Size,
+    radii: RoundedRectRadii,
+) -> RoundedRect {
+    Rect.from_origin_size(origin, size).to_rounded_rect(radii)
+}
+
+@inline
+pub fn RoundedRect.width(me: RoundedRect) -> f64 {
+    me.rect.width()
+}
+
+@inline
+pub fn RoundedRect.height(me: RoundedRect) -> f64 {
+    me.rect.height()
+}
+
+@inline
+pub fn RoundedRect.radii(me: RoundedRect) -> RoundedRectRadii {
+    me.radii
+}
+
+@inline
+pub fn RoundedRect.rect(me: RoundedRect) -> Rect {
+    me.rect
+}
+
+@inline
+pub fn RoundedRect.origin(me: RoundedRect) -> Point {
+    me.rect.origin()
+}
+
+@inline
+pub fn RoundedRect.center(me: RoundedRect) -> Point {
+    me.rect.center()
+}
+
+@inline
+pub fn RoundedRect.is_finite(me: RoundedRect) -> bool {
+    me.rect.is_finite() && me.radii.is_finite()
+}
+
+@inline
+pub fn RoundedRect.is_nan(me: RoundedRect) -> bool {
+    me.rect.is_nan() || me.radii.is_nan()
+}
+
+@inline
+pub fn RoundedRect.add_vec(me: RoundedRect, v: Vec2) -> RoundedRect {
+    RoundedRect.from_rect(me.rect.add_vec(v), me.radii)
+}
+
+@inline
+pub fn RoundedRect.sub_vec(me: RoundedRect, v: Vec2) -> RoundedRect {
+    RoundedRect.from_rect(me.rect.sub_vec(v), me.radii)
+}
+
+@inline
+pub fn RoundedRect.area(me: RoundedRect) -> f64 {
+    let frac_pi_4 = std.f64.PI * 0.25
+    let k = frac_pi_4 - 1.0
+    let r = me.radii
+    me.rect.area()
+        + k * (r.top_left * r.top_left
+            + r.top_right * r.top_right
+            + r.bottom_right * r.bottom_right
+            + r.bottom_left * r.bottom_left)
+}
+
+@inline
+pub fn RoundedRect.perimeter(me: RoundedRect, _accuracy: f64) -> f64 {
+    let k = -2.0 + std.f64.HALF_PI
+    let r = me.radii
+    me.rect.perimeter(1.0)
+        + k * (r.top_left + r.top_right + r.bottom_right + r.bottom_left)
+}
+
+@inline
+pub fn RoundedRect.winding(me: RoundedRect, pt_in: Point) -> i32 {
+    let center = me.center()
+    let rx = pt_in.x - center.x
+    let ry = pt_in.y - center.y
+    let r = me.radii
+    let radius_top = if rx >= 0.0 { r.top_right } else { r.top_left }
+    let radius_bot = if rx >= 0.0 { r.bottom_right } else { r.bottom_left }
+    let radius = if ry >= 0.0 { radius_bot } else { radius_top }
+
+    let inside_half_w = (me.width() * 0.5 - radius).max(0.0)
+    let inside_half_h = (me.height() * 0.5 - radius).max(0.0)
+    let px = (rx.abs() - inside_half_w).max(0.0)
+    let py = (ry.abs() - inside_half_h).max(0.0)
+    if px * px + py * py <= radius * radius { 1i32 } else { 0i32 }
+}
+
+@inline
+pub fn RoundedRect.contains(me: RoundedRect, pt: Point) -> bool {
+    me.winding(pt) != 0i32
+}
+
+@inline
+pub fn RoundedRect.bounding_box(me: RoundedRect) -> Rect {
+    me.rect.bounding_box()
+}
+
+pub fn RoundedRect.to_path(me: RoundedRect, tolerance: f64) -> BezPath {
+    let r = me.radii
+    let rect = me.rect
+    let p = BezPath.with_capacity(10u64)
+    p.move_to(Point.new(rect.x0, rect.y0 + r.top_left))
+
+    // Top-left corner arc
+    let a0 = Arc.new(
+        Point.new(rect.x0 + r.top_left, rect.y0 + r.top_left),
+        Vec2.new(r.top_left, r.top_left),
+        std.f64.PI,
+        std.f64.HALF_PI,
+        0.0,
+    )
+    a0.to_cubic_beziers(tolerance) { p1, p2, p3 => p.curve_to(p1, p2, p3) }
+    p.line_to(Point.new(rect.x1 - r.top_right, rect.y0))
+
+    // Top-right corner arc
+    let a1 = Arc.new(
+        Point.new(rect.x1 - r.top_right, rect.y0 + r.top_right),
+        Vec2.new(r.top_right, r.top_right),
+        std.f64.HALF_PI * 3.0,
+        std.f64.HALF_PI,
+        0.0,
+    )
+    a1.to_cubic_beziers(tolerance) { p1, p2, p3 => p.curve_to(p1, p2, p3) }
+    p.line_to(Point.new(rect.x1, rect.y1 - r.bottom_right))
+
+    // Bottom-right corner arc
+    let a2 = Arc.new(
+        Point.new(rect.x1 - r.bottom_right, rect.y1 - r.bottom_right),
+        Vec2.new(r.bottom_right, r.bottom_right),
+        0.0,
+        std.f64.HALF_PI,
+        0.0,
+    )
+    a2.to_cubic_beziers(tolerance) { p1, p2, p3 => p.curve_to(p1, p2, p3) }
+    p.line_to(Point.new(rect.x0 + r.bottom_left, rect.y1))
+
+    // Bottom-left corner arc
+    let a3 = Arc.new(
+        Point.new(rect.x0 + r.bottom_left, rect.y1 - r.bottom_left),
+        Vec2.new(r.bottom_left, r.bottom_left),
+        std.f64.HALF_PI,
+        std.f64.HALF_PI,
+        0.0,
+    )
+    a3.to_cubic_beziers(tolerance) { p1, p2, p3 => p.curve_to(p1, p2, p3) }
+    p.close_path()
+    p
+}
+
+// ===========================================================================
+// Circle & CircleSegment
+// ===========================================================================
+
+/// A circle.
+@derive(Copy, std.Eq, std.Show)
+pub struct Circle {
+    pub center: Point,
+    pub radius: f64,
+}
+
+@inline
+pub fn Circle.new(center: Point, radius: f64) -> Circle {
+    Circle { center, radius }
+}
+
+@inline
+pub fn Circle.segment(
+    me: Circle,
+    inner_radius: f64,
+    start_angle: f64,
+    sweep_angle: f64,
+) -> CircleSegment {
+    CircleSegment {
+        center: me.center,
+        outer_radius: me.radius,
+        inner_radius,
+        start_angle,
+        sweep_angle,
+    }
+}
+
+@inline
+pub fn Circle.is_finite(me: Circle) -> bool {
+    me.center.is_finite() && me.radius.is_finite()
+}
+
+@inline
+pub fn Circle.is_nan(me: Circle) -> bool {
+    me.center.is_nan() || me.radius.is_nan()
+}
+
+@inline
+pub fn Circle.add_vec(me: Circle, v: Vec2) -> Circle {
+    Circle { center: me.center.add_vec(v), radius: me.radius }
+}
+
+@inline
+pub fn Circle.sub_vec(me: Circle, v: Vec2) -> Circle {
+    Circle { center: me.center.sub_vec(v), radius: me.radius }
+}
+
+@inline
+pub fn Circle.to_ellipse(me: Circle) -> Ellipse {
+    Ellipse.from_circle(me)
+}
+
+@inline
+pub fn Circle.transform(me: Circle, affine: Affine) -> Ellipse {
+    me.to_ellipse().transform(affine)
+}
+
+@inline
+pub fn Circle.area(me: Circle) -> f64 {
+    std.f64.PI * me.radius * me.radius
+}
+
+@inline
+pub fn Circle.perimeter(me: Circle, _accuracy: f64) -> f64 {
+    (std.f64.TAU * me.radius).abs()
+}
+
+@inline
+pub fn Circle.winding(me: Circle, pt: Point) -> i32 {
+    if pt.sub(me.center).hypot2() < me.radius * me.radius { 1i32 } else { 0i32 }
+}
+
+@inline
+pub fn Circle.contains(me: Circle, pt: Point) -> bool {
+    me.winding(pt) != 0i32
+}
+
+@inline
+pub fn Circle.bounding_box(me: Circle) -> Rect {
+    let r = me.radius.abs()
+    Rect.new(me.center.x - r, me.center.y - r, me.center.x + r, me.center.y + r)
+}
+
+pub fn Circle.to_path(me: Circle, tolerance: f64) -> BezPath {
+    let scaled_err = me.radius.abs() / tolerance
+    let (n, arm_len): (u64, f64) = if scaled_err < 1.0 / 1.9608e-4 {
+        (4u64, 0.551915024494)
+    } else {
+        let nf = (1.1163 * scaled_err).pow(1.0 / 6.0).ceil()
+        let nu: u64 = if nf >= 4.0 && nf.is_finite() { nf.to_u64() } else { 4u64 }
+        let al = (4.0 / 3.0) * (std.f64.HALF_PI / nu.to_f64()).tan()
+        (nu, al)
+    }
+    let delta_th = std.f64.TAU / n.to_f64()
+    let r = me.radius
+    let cx = me.center.x
+    let cy = me.center.y
+    let p = BezPath.with_capacity(n + 2u64)
+    p.move_to(Point.new(cx + r, cy))
+    let ix: u64 = 1u64
+    while ix <= n {
+        let th1 = delta_th * ix.to_f64()
+        let th0 = th1 - delta_th
+        let (s0, c0) = th0.sin_cos()
+        let (s1, c1): (f64, f64) = if ix == n { (0.0, 1.0) } else { th1.sin_cos() }
+        p.curve_to(
+            Point.new(cx + r * (c0 - arm_len * s0), cy + r * (s0 + arm_len * c0)),
+            Point.new(cx + r * (c1 + arm_len * s1), cy + r * (s1 - arm_len * c1)),
+            Point.new(cx + r * c1, cy + r * s1),
+        )
+        ix += 1u64
+    }
+    p.close_path()
+    p
+}
+
+/// An annular sector (circle segment / doughnut wedge).
+@derive(Copy, std.Eq, std.Show)
+pub struct CircleSegment {
+    pub center: Point,
+    pub outer_radius: f64,
+    pub inner_radius: f64,
+    pub start_angle: f64,
+    pub sweep_angle: f64,
+}
+
+@inline
+pub fn CircleSegment.new(
+    center: Point,
+    outer_radius: f64,
+    inner_radius: f64,
+    start_angle: f64,
+    sweep_angle: f64,
+) -> CircleSegment {
+    CircleSegment { center, outer_radius, inner_radius, start_angle, sweep_angle }
+}
+
+@inline
+pub fn CircleSegment.outer_arc(me: CircleSegment) -> Arc {
+    Arc.new(
+        me.center,
+        Vec2.new(me.outer_radius, me.outer_radius),
+        me.start_angle,
+        me.sweep_angle,
+        0.0,
+    )
+}
+
+@inline
+pub fn CircleSegment.inner_arc(me: CircleSegment) -> Arc {
+    Arc.new(
+        me.center,
+        Vec2.new(me.inner_radius, me.inner_radius),
+        me.start_angle + me.sweep_angle,
+        -me.sweep_angle,
+        0.0,
+    )
+}
+
+@inline
+pub fn CircleSegment.is_finite(me: CircleSegment) -> bool {
+    me.center.is_finite()
+        && me.outer_radius.is_finite()
+        && me.inner_radius.is_finite()
+        && me.start_angle.is_finite()
+        && me.sweep_angle.is_finite()
+}
+
+@inline
+pub fn CircleSegment.is_nan(me: CircleSegment) -> bool {
+    me.center.is_nan()
+        || me.outer_radius.is_nan()
+        || me.inner_radius.is_nan()
+        || me.start_angle.is_nan()
+        || me.sweep_angle.is_nan()
+}
+
+@inline
+pub fn CircleSegment.area(me: CircleSegment) -> f64 {
+    0.5 * (me.outer_radius * me.outer_radius - me.inner_radius * me.inner_radius).abs()
+        * me.sweep_angle
+}
+
+@inline
+pub fn CircleSegment.perimeter(me: CircleSegment, _accuracy: f64) -> f64 {
+    2.0 * (me.outer_radius - me.inner_radius).abs()
+        + me.sweep_angle * (me.inner_radius + me.outer_radius)
+}
+
+pub fn CircleSegment.winding(me: CircleSegment, pt: Point) -> i32 {
+    let angle = pt.sub(me.center).atan2()
+    if angle < me.start_angle || angle > me.start_angle + me.sweep_angle {
+        return 0i32
+    }
+    let dist2 = pt.sub(me.center).hypot2()
+    let r_out2 = me.outer_radius * me.outer_radius
+    let r_in2 = me.inner_radius * me.inner_radius
+    if (dist2 < r_out2 && dist2 > r_in2) || (dist2 < r_in2 && dist2 > r_out2) {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+@inline
+pub fn CircleSegment.bounding_box(me: CircleSegment) -> Rect {
+    let r = me.inner_radius.max(me.outer_radius)
+    Rect.new(me.center.x - r, me.center.y - r, me.center.x + r, me.center.y + r)
+}
+
+@inline
+priv fn point_on_circle(center: Point, radius: f64, angle: f64) -> Point {
+    let (s, c) = angle.sin_cos()
+    center.add_vec(Vec2.new(c * radius, s * radius))
+}
+
+pub fn CircleSegment.to_path(me: CircleSegment, tolerance: f64) -> BezPath {
+    let p = BezPath.with_capacity(12u64)
+    p.move_to(point_on_circle(me.center, me.inner_radius, me.start_angle))
+    p.line_to(point_on_circle(me.center, me.outer_radius, me.start_angle))
+    me.outer_arc().to_cubic_beziers(tolerance) { p1, p2, p3 => p.curve_to(p1, p2, p3) }
+    p.line_to(point_on_circle(
+        me.center,
+        me.inner_radius,
+        me.start_angle + me.sweep_angle,
+    ))
+    me.inner_arc().to_cubic_beziers(tolerance) { p1, p2, p3 => p.curve_to(p1, p2, p3) }
+    p
+}
+
+// ===========================================================================
+// Ellipse
+// ===========================================================================
+
+/// An ellipse represented as an affine transformation of the unit circle.
+@derive(Copy, std.Eq, std.Show)
+pub struct Ellipse {
+    priv inner: Affine,
+}
+
+@inline
+priv fn ellipse_private_new(center: Vec2, scale_x: f64, scale_y: f64, x_rotation: f64) -> Ellipse {
+    Ellipse {
+        inner: Affine.translate(center)
+            .mul(Affine.rotate(x_rotation))
+            .mul(Affine.scale_non_uniform(scale_x.abs(), scale_y.abs())),
+    }
+}
+
+@inline
+pub fn Ellipse.new(center: Point, radii: Vec2, x_rotation: f64) -> Ellipse {
+    ellipse_private_new(center.to_vec2(), radii.x, radii.y, x_rotation)
+}
+
+@inline
+pub fn Ellipse.from_rect(rect: Rect) -> Ellipse {
+    let center = rect.center().to_vec2()
+    let sz = rect.size().div(2.0)
+    ellipse_private_new(center, sz.width, sz.height, 0.0)
+}
+
+@inline
+pub fn Ellipse.from_affine(affine: Affine) -> Ellipse {
+    Ellipse { inner: affine }
+}
+
+@inline
+pub fn Ellipse.from_circle(circle: Circle) -> Ellipse {
+    Ellipse.new(circle.center, Vec2.splat(circle.radius), 0.0)
+}
+
+@inline
+pub fn Ellipse.with_center(me: Ellipse, new_center: Point) -> Ellipse {
+    Ellipse { inner: me.inner.with_translation(new_center.to_vec2()) }
+}
+
+@inline
+pub fn Ellipse.with_radii(me: Ellipse, new_radii: Vec2) -> Ellipse {
+    let rot = me.inner.svd_post_scale_rotation()
+    let tr = me.inner.translation()
+    ellipse_private_new(tr, new_radii.x, new_radii.y, rot)
+}
+
+@inline
+pub fn Ellipse.with_rotation(me: Ellipse, rotation: f64) -> Ellipse {
+    let sc = me.inner.svd_singular_values()
+    let tr = me.inner.translation()
+    ellipse_private_new(tr, sc.x, sc.y, rotation)
+}
+
+@inline
+pub fn Ellipse.center(me: Ellipse) -> Point {
+    me.inner.translation().to_point()
+}
+
+@inline
+pub fn Ellipse.radii(me: Ellipse) -> Vec2 {
+    me.inner.svd_singular_values()
+}
+
+@inline
+pub fn Ellipse.major_radius(me: Ellipse) -> f64 {
+    me.inner.svd_singular_values().x
+}
+
+@inline
+pub fn Ellipse.minor_radius(me: Ellipse) -> f64 {
+    me.inner.svd_singular_values().y
+}
+
+@inline
+pub fn Ellipse.rotation(me: Ellipse) -> f64 {
+    me.inner.svd_post_scale_rotation()
+}
+
+@inline
+pub fn Ellipse.radii_and_rotation(me: Ellipse) -> (Vec2, f64) {
+    (me.inner.svd_singular_values(), me.inner.svd_post_scale_rotation())
+}
+
+@inline
+pub fn Ellipse.is_finite(me: Ellipse) -> bool {
+    me.inner.is_finite()
+}
+
+@inline
+pub fn Ellipse.is_nan(me: Ellipse) -> bool {
+    me.inner.is_nan()
+}
+
+@inline
+pub fn Ellipse.add_vec(me: Ellipse, v: Vec2) -> Ellipse {
+    Ellipse { inner: Affine.translate(v).mul(me.inner) }
+}
+
+@inline
+pub fn Ellipse.sub_vec(me: Ellipse, v: Vec2) -> Ellipse {
+    Ellipse { inner: Affine.translate(v.neg()).mul(me.inner) }
+}
+
+@inline
+pub fn Ellipse.transform(me: Ellipse, affine: Affine) -> Ellipse {
+    Ellipse { inner: affine.mul(me.inner) }
+}
+
+@inline
+pub fn Ellipse.area(me: Ellipse) -> f64 {
+    std.f64.PI * me.inner.determinant().abs()
+}
+
+@inline
+priv fn kummer_elliptic_perimeter(radii: Vec2) -> f64 {
+    let x = radii.x
+    let y = radii.y
+    let ratio = (x - y) / (x + y)
+    let h = ratio * ratio
+    let h2 = h * h
+    let h3 = h2 * h
+    let h4 = h3 * h
+    let h5 = h4 * h
+    let h6 = h5 * h
+    let pi = std.f64.PI
+    let lower = pi
+        + h * (pi / 4.0)
+        + h2 * (pi / 64.0)
+        + h3 * (pi / 256.0)
+        + h4 * (pi * 25.0 / 16384.0)
+        + h5 * (pi * 49.0 / 65536.0)
+        + h6 * (pi * 441.0 / 1048576.0)
+    (x + y) * lower
+}
+
+@inline
+priv fn kummer_elliptic_perimeter_range(radii: Vec2) -> f64 {
+    let x = radii.x
+    let y = radii.y
+    let ratio = (x - y) / (x + y)
+    let h = ratio * ratio
+    let h2 = h * h
+    let h4 = h2 * h2
+    let h7 = h4 * h2 * h
+    let rem: f64 = 0.00101416479131503
+    std.f64.PI * rem * h7 * (x + y)
+}
+
+priv fn agm_elliptic_perimeter(accuracy_in: f64, radii: Vec2) -> f64 {
+    let (x, y) = if radii.x >= radii.y { (radii.x, radii.y) } else { (radii.y, radii.x) }
+    let accuracy = accuracy_in / (std.f64.TAU * x)
+    let sum: f64 = 1.0
+    let a: f64 = 1.0
+    let g: f64 = y / x
+    let c: f64 = (1.0 - g * g).sqrt()
+    let mul: f64 = 0.5
+    let iter: u64 = 0u64
+    while iter < 128u64 {
+        let c2 = c * c
+        let term = mul * c2
+        sum -= term
+        if term <= accuracy * g {
+            sum -= term
+            break
+        }
+        mul *= 2.0
+        c = (a - g) * 0.5
+        let a_next = (a + g) * 0.5
+        g = (a * g).sqrt()
+        a = a_next
+        iter += 1u64
+    }
+    std.f64.TAU * x / a * sum
+}
+
+pub fn Ellipse.perimeter(me: Ellipse, accuracy: f64) -> f64 {
+    let radii = me.radii()
+    if !radii.is_finite() {
+        return std.f64.NAN
+    }
+    if radii.x == 0.0 || radii.y == 0.0 {
+        return 4.0 * radii.x.max(radii.y)
+    }
+    if kummer_elliptic_perimeter_range(radii) <= accuracy {
+        return kummer_elliptic_perimeter(radii)
+    }
+    agm_elliptic_perimeter(accuracy, radii)
+}
+
+@inline
+pub fn Ellipse.winding(me: Ellipse, pt: Point) -> i32 {
+    let inv = me.inner.inverse()
+    if inv.transform_point(pt).to_vec2().hypot2() < 1.0 { 1i32 } else { 0i32 }
+}
+
+@inline
+pub fn Ellipse.contains(me: Ellipse, pt: Point) -> bool {
+    me.winding(pt) != 0i32
+}
+
+@inline
+pub fn Ellipse.bounding_box(me: Ellipse) -> Rect {
+    let aff = me.inner.as_coeffs()
+    let a2 = aff[0u64] * aff[0u64]
+    let b2 = aff[1u64] * aff[1u64]
+    let c2 = aff[2u64] * aff[2u64]
+    let d2 = aff[3u64] * aff[3u64]
+    let cx = aff[4u64]
+    let cy = aff[5u64]
+    let range_x = (a2 + c2).sqrt()
+    let range_y = (b2 + d2).sqrt()
+    Rect { x0: cx - range_x, y0: cy - range_y, x1: cx + range_x, y1: cy + range_y }
+}
+
+pub fn Ellipse.to_path(me: Ellipse, tolerance: f64) -> BezPath {
+    let (radii, x_rotation) = me.radii_and_rotation()
+    let arc = Arc.new(me.center(), radii, 0.0, std.f64.TAU, x_rotation)
+    arc.to_path(tolerance)
+}
+
+// ===========================================================================
+// Triangle
+// ===========================================================================
+
+/// A 2D triangle.
+@derive(Copy, std.Eq, std.Show)
+pub struct Triangle {
+    pub a: Point,
+    pub b: Point,
+    pub c: Point,
+}
+
+pub const Triangle.ZERO: Triangle = Triangle {
+    a: Point.ZERO,
+    b: Point.ZERO,
+    c: Point.ZERO,
+}
+
+pub const Triangle.EQUILATERAL: Triangle = Triangle {
+    a: Point { x: 0.5, y: 0.8660254037844386 },
+    b: Point { x: 0.0, y: 0.0 },
+    c: Point { x: 1.0, y: 0.0 },
+}
+
+@inline
+pub fn Triangle.new(a: Point, b: Point, c: Point) -> Triangle {
+    Triangle { a, b, c }
+}
+
+@inline
+pub fn Triangle.centroid(me: Triangle) -> Point {
+    me.a.to_vec2().add(me.b.to_vec2()).add(me.c.to_vec2()).mul(1.0 / 3.0).to_point()
+}
+
+@inline
+pub fn Triangle.offsets(me: Triangle) -> [Vec2; 3] {
+    let c = me.centroid().to_vec2()
+    [me.a.to_vec2().sub(c), me.b.to_vec2().sub(c), me.c.to_vec2().sub(c)]
+}
+
+@inline
+pub fn Triangle.area(me: Triangle) -> f64 {
+    0.5 * me.b.sub(me.a).cross(me.c.sub(me.a))
+}
+
+@inline
+pub fn Triangle.is_zero_area(me: Triangle) -> bool {
+    me.area() == 0.0
+}
+
+@inline
+pub fn Triangle.inscribed_circle(me: Triangle) -> Circle {
+    let ab = me.a.distance(me.b)
+    let bc = me.b.distance(me.c)
+    let ac = me.a.distance(me.c)
+    let perim_recip = 1.0 / (ab + bc + ac)
+    let incenter = me.a.to_vec2().mul(bc)
+        .add(me.b.to_vec2().mul(ac))
+        .add(me.c.to_vec2().mul(ab))
+        .mul(perim_recip)
+    Circle.new(incenter.to_point(), 2.0 * me.area() * perim_recip)
+}
+
+@inline
+pub fn Triangle.circumscribed_circle(me: Triangle) -> Circle {
+    let b = me.b.sub(me.a)
+    let c = me.c.sub(me.a)
+    let b_len2 = b.hypot2()
+    let c_len2 = c.hypot2()
+    let d_recip = 0.5 / b.cross(c)
+    let x = (c.y * b_len2 - b.y * c_len2) * d_recip
+    let y = (b.x * c_len2 - c.x * b_len2) * d_recip
+    let r = (b_len2 * c_len2).sqrt() * c.sub(b).hypot() * d_recip
+    Circle.new(me.a.add_vec(Vec2.new(x, y)), r)
+}
+
+@inline
+pub fn Triangle.perimeter(me: Triangle, _accuracy: f64) -> f64 {
+    me.a.distance(me.b) + me.b.distance(me.c) + me.c.distance(me.a)
+}
+
+@inline
+pub fn Triangle.winding(me: Triangle, pt: Point) -> i32 {
+    let s0 = me.b.sub(me.a).cross(pt.sub(me.a)).signum()
+    let s1 = me.c.sub(me.b).cross(pt.sub(me.b)).signum()
+    let s2 = me.a.sub(me.c).cross(pt.sub(me.c)).signum()
+    if s0 == s1 && s1 == s2 { s0.to_i32() } else { 0i32 }
+}
+
+@inline
+pub fn Triangle.contains(me: Triangle, pt: Point) -> bool {
+    me.winding(pt) != 0i32
+}
+
+@inline
+pub fn Triangle.bounding_box(me: Triangle) -> Rect {
+    Rect.new(
+        me.a.x.min(me.b.x.min(me.c.x)),
+        me.a.y.min(me.b.y.min(me.c.y)),
+        me.a.x.max(me.b.x.max(me.c.x)),
+        me.a.y.max(me.b.y.max(me.c.y)),
+    )
+}
+
+@inline
+pub fn Triangle.is_finite(me: Triangle) -> bool {
+    me.a.is_finite() && me.b.is_finite() && me.c.is_finite()
+}
+
+@inline
+pub fn Triangle.is_nan(me: Triangle) -> bool {
+    me.a.is_nan() || me.b.is_nan() || me.c.is_nan()
+}
+
+pub fn Triangle.to_path(me: Triangle, _tolerance: f64) -> BezPath {
+    let p = BezPath.with_capacity(4u64)
+    p.move_to(me.a)
+    p.line_to(me.b)
+    p.line_to(me.c)
+    p.close_path()
+    p
+}
+
+// ===========================================================================
+// Line & ConstPoint
+// ===========================================================================
+
+/// A single 2D line segment.
+@derive(Copy, std.Eq, std.Show)
+pub struct Line {
+    pub p0: Point,
+    pub p1: Point,
+}
+
+@inline
+pub fn Line.new(p0: Point, p1: Point) -> Line {
+    Line { p0, p1 }
+}
+
+@inline
+pub fn Line.reversed(me: Line) -> Line {
+    Line { p0: me.p1, p1: me.p0 }
+}
+
+@inline
+pub fn Line.length(me: Line) -> f64 {
+    me.p1.sub(me.p0).hypot()
+}
+
+@inline
+pub fn Line.midpoint(me: Line) -> Point {
+    me.p0.midpoint(me.p1)
+}
+
+/// Computes the point where two infinite lines cross, or `.None` if parallel.
+pub fn Line.crossing_point(me: Line, other: Line) -> Option<Point> {
+    let ab = me.p1.sub(me.p0)
+    let cd = other.p1.sub(other.p0)
+    let pcd = ab.cross(cd)
+    if pcd == 0.0 {
+        return .None
+    }
+    let h = ab.cross(me.p0.sub(other.p0)) / pcd
+    .Some(other.p0.add_vec(cd.mul(h)))
+}
+
+@inline
+pub fn Line.is_finite(me: Line) -> bool {
+    me.p0.is_finite() && me.p1.is_finite()
+}
+
+@inline
+pub fn Line.is_nan(me: Line) -> bool {
+    me.p0.is_nan() || me.p1.is_nan()
+}
+
+@inline
+pub fn Line.eval(me: Line, t: f64) -> Point {
+    me.p0.lerp(me.p1, t)
+}
+
+@inline
+pub fn Line.subsegment(me: Line, range: RangeF64) -> Line {
+    Line { p0: me.eval(range.start), p1: me.eval(range.end) }
+}
+
+@inline
+pub fn Line.subdivide(me: Line) -> (Line, Line) {
+    let mid = me.midpoint()
+    (Line { p0: me.p0, p1: mid }, Line { p0: mid, p1: me.p1 })
+}
+
+@inline
+pub fn Line.start(me: Line) -> Point {
+    me.p0
+}
+
+@inline
+pub fn Line.end(me: Line) -> Point {
+    me.p1
+}
+
+@inline
+pub fn Line.deriv(me: Line) -> ConstPoint {
+    ConstPoint { pt: me.p1.sub(me.p0).to_point() }
+}
+
+@inline
+pub fn Line.arclen(me: Line, _accuracy: f64) -> f64 {
+    me.p1.sub(me.p0).hypot()
+}
+
+@inline
+pub fn Line.inv_arclen(me: Line, arclen: f64, _accuracy: f64) -> f64 {
+    arclen / me.p1.sub(me.p0).hypot()
+}
+
+@inline
+pub fn Line.signed_area(me: Line) -> f64 {
+    me.p0.to_vec2().cross(me.p1.to_vec2()) * 0.5
+}
+
+@inline
+pub fn Line.nearest(me: Line, p: Point, _accuracy: f64) -> Nearest {
+    let d = me.p1.sub(me.p0)
+    let v = p.sub(me.p0)
+    let t_raw = d.dot(v) / d.hypot2()
+    // Clamps -inf and NaN to 0.0, +inf to 1.0 (matching kurbo 0.13.2).
+    let t = t_raw.max(0.0).min(1.0)
+    let distance_sq = v.sub(d.mul(t)).hypot2()
+    Nearest { distance_sq, t }
+}
+
+@inline
+pub fn Line.curvature(me: Line, _t: f64) -> f64 {
+    let _ = me
+    0.0
+}
+
+@inline
+pub fn Line.extrema(me: Line) -> Roots4 {
+    let _ = me
+    Roots4.new()
+}
+
+@inline
+pub fn Line.extrema_ranges(me: Line) -> ExtremaRanges {
+    ExtremaRanges.from_extrema(me.extrema())
+}
+
+@inline
+pub fn Line.bounding_box(me: Line) -> Rect {
+    Rect.from_points(me.p0, me.p1)
+}
+
+@inline
+pub fn Line.transform(me: Line, affine: Affine) -> Line {
+    Line { p0: affine.transform_point(me.p0), p1: affine.transform_point(me.p1) }
+}
+
+@inline
+pub fn Line.add_vec(me: Line, v: Vec2) -> Line {
+    Line { p0: me.p0.add_vec(v), p1: me.p1.add_vec(v) }
+}
+
+@inline
+pub fn Line.sub_vec(me: Line, v: Vec2) -> Line {
+    Line { p0: me.p0.sub_vec(v), p1: me.p1.sub_vec(v) }
+}
+
+@inline
+pub fn Line.area(me: Line) -> f64 {
+    let _ = me
+    0.0
+}
+
+@inline
+pub fn Line.perimeter(me: Line, _accuracy: f64) -> f64 {
+    me.p1.sub(me.p0).hypot()
+}
+
+@inline
+pub fn Line.winding(me: Line, _pt: Point) -> i32 {
+    let _ = me
+    0i32
+}
+
+pub fn Line.intersect_line(me: Line, line: Line) -> LineIntersections {
+    PathSeg.Line(me).intersect_line(line)
+}
+
+pub fn Line.to_path(me: Line, _tolerance: f64) -> BezPath {
+    let p = BezPath.with_capacity(2u64)
+    p.move_to(me.p0)
+    p.line_to(me.p1)
+    p
+}
+
+/// A constant parametric curve (derivative of a `Line`).
+@derive(Copy, std.Eq, std.Show)
+pub struct ConstPoint {
+    pub pt: Point,
+}
+
+@inline
+pub fn ConstPoint.new(pt: Point) -> ConstPoint {
+    ConstPoint { pt }
+}
+
+@inline
+pub fn ConstPoint.eval(me: ConstPoint, _t: f64) -> Point {
+    me.pt
+}
+
+@inline
+pub fn ConstPoint.subsegment(me: ConstPoint, _range: RangeF64) -> ConstPoint {
+    me
+}
+
+@inline
+pub fn ConstPoint.deriv(me: ConstPoint) -> ConstPoint {
+    let _ = me
+    ConstPoint { pt: Point.ZERO }
+}
+
+@inline
+pub fn ConstPoint.arclen(me: ConstPoint, _accuracy: f64) -> f64 {
+    let _ = me
+    0.0
+}
+
+@inline
+pub fn ConstPoint.inv_arclen(me: ConstPoint, _arclen: f64, _accuracy: f64) -> f64 {
+    let _ = me
+    0.0
+}
+
+@inline
+pub fn ConstPoint.is_finite(me: ConstPoint) -> bool {
+    me.pt.is_finite()
+}
+
+@inline
+pub fn ConstPoint.is_nan(me: ConstPoint) -> bool {
+    me.pt.is_nan()
+}

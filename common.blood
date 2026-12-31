@@ -1,0 +1,1118 @@
+/// Common mathematical utilities, zero-allocation fixed-capacity result buffers,
+/// polynomial root solvers (quadratic, cubic, quartic, quintic), ITP root finder,
+/// and Gauss-Legendre quadrature tables matching `kurbo 0.13.2`.
+namespace kurbo
+
+/// Default accuracy parameter for curve algorithms (arc length, nearest point, etc.).
+pub const DEFAULT_ACCURACY: f64 = 1e-6
+
+/// Maximum number of interior extrema reported for a curve segment (sufficient for cubics).
+pub const MAX_EXTREMA: u64 = 4u64
+
+/// Rounds `x` to the nearest integer away from zero, unless `x` is already an integer.
+@inline
+pub fn expand_f64(x: f64) -> f64 {
+    x.abs().ceil().copysign(x)
+}
+
+/// Converts degrees to radians.
+@inline
+pub fn to_radians(deg: f64) -> f64 {
+    deg * (std.f64.PI / 180.0)
+}
+
+/// Converts radians to degrees.
+@inline
+pub fn to_degrees(rad: f64) -> f64 {
+    rad * (180.0 / std.f64.PI)
+}
+
+// ===========================================================================
+// Zero-allocation fixed-capacity stack containers
+// ===========================================================================
+
+/// Half-open parameter range `[start, end)` used by `subsegment` and `extrema_ranges`.
+@derive(Copy, std.Eq, std.Show)
+pub struct RangeF64 {
+    pub start: f64,
+    pub end: f64,
+}
+
+pub fn RangeF64.new(start: f64, end: f64) -> RangeF64 {
+    RangeF64 { start, end }
+}
+
+/// Up to 2 real roots stored inline on the stack (zero heap allocation).
+@derive(Copy, std.Eq, std.Show)
+pub struct Roots2 {
+    pub items: [f64; 2],
+    pub len: u64,
+}
+
+pub fn Roots2.new() -> Roots2 {
+    Roots2 { items: [0.0, 0.0], len: 0u64 }
+}
+
+pub fn Roots2.push(mut me: Roots2, v: f64) {
+    if me.len < 2u64 {
+        me.items[me.len] = v
+        me.len += 1u64
+    }
+}
+
+pub fn Roots2.is_empty(me: Roots2) -> bool {
+    me.len == 0u64
+}
+
+pub fn Roots2.get(me: Roots2, i: u64) -> Option<f64> {
+    if i < me.len { .Some(me.items[i]) } else { .None }
+}
+
+/// Up to 3 real roots stored inline on the stack (zero heap allocation).
+@derive(Copy, std.Eq, std.Show)
+pub struct Roots3 {
+    pub items: [f64; 3],
+    pub len: u64,
+}
+
+pub fn Roots3.new() -> Roots3 {
+    Roots3 { items: [0.0, 0.0, 0.0], len: 0u64 }
+}
+
+pub fn Roots3.push(mut me: Roots3, v: f64) {
+    if me.len < 3u64 {
+        me.items[me.len] = v
+        me.len += 1u64
+    }
+}
+
+pub fn Roots3.is_empty(me: Roots3) -> bool {
+    me.len == 0u64
+}
+
+pub fn Roots3.get(me: Roots3, i: u64) -> Option<f64> {
+    if i < me.len { .Some(me.items[i]) } else { .None }
+}
+
+pub fn Roots3.sort_asc(mut me: Roots3) {
+    if me.len >= 2u64 && me.items[0u64] > me.items[1u64] {
+        let tmp = me.items[0u64]
+        me.items[0u64] = me.items[1u64]
+        me.items[1u64] = tmp
+    }
+    if me.len == 3u64 {
+        if me.items[1u64] > me.items[2u64] {
+            let tmp = me.items[1u64]
+            me.items[1u64] = me.items[2u64]
+            me.items[2u64] = tmp
+        }
+        if me.items[0u64] > me.items[1u64] {
+            let tmp = me.items[0u64]
+            me.items[0u64] = me.items[1u64]
+            me.items[1u64] = tmp
+        }
+    }
+}
+
+/// Up to 4 real roots (or extrema) stored inline on the stack (zero heap allocation).
+@derive(Copy, std.Eq, std.Show)
+pub struct Roots4 {
+    pub items: [f64; 4],
+    pub len: u64,
+}
+
+pub fn Roots4.new() -> Roots4 {
+    Roots4 { items: [0.0, 0.0, 0.0, 0.0], len: 0u64 }
+}
+
+pub fn Roots4.push(mut me: Roots4, v: f64) {
+    if me.len < 4u64 {
+        me.items[me.len] = v
+        me.len += 1u64
+    }
+}
+
+pub fn Roots4.is_empty(me: Roots4) -> bool {
+    me.len == 0u64
+}
+
+pub fn Roots4.get(me: Roots4, i: u64) -> Option<f64> {
+    if i < me.len { .Some(me.items[i]) } else { .None }
+}
+
+pub fn Roots4.sort_asc(mut me: Roots4) {
+    let i: u64 = 1u64
+    while i < me.len {
+        let key = me.items[i]
+        let j: u64 = i
+        while j > 0u64 && me.items[j - 1u64] > key {
+            me.items[j] = me.items[j - 1u64]
+            j -= 1u64
+        }
+        me.items[j] = key
+        i += 1u64
+    }
+}
+
+/// Up to 5 real roots stored inline on the stack (zero heap allocation).
+@derive(Copy, std.Eq, std.Show)
+pub struct Roots5 {
+    pub items: [f64; 5],
+    pub len: u64,
+}
+
+pub fn Roots5.new() -> Roots5 {
+    Roots5 { items: [0.0, 0.0, 0.0, 0.0, 0.0], len: 0u64 }
+}
+
+pub fn Roots5.push(mut me: Roots5, v: f64) {
+    if me.len < 5u64 {
+        me.items[me.len] = v
+        me.len += 1u64
+    }
+}
+
+pub fn Roots5.is_empty(me: Roots5) -> bool {
+    me.len == 0u64
+}
+
+pub fn Roots5.get(me: Roots5, i: u64) -> Option<f64> {
+    if i < me.len { .Some(me.items[i]) } else { .None }
+}
+
+/// Up to 5 monotonic parameter sub-ranges derived from extrema (`MAX_EXTREMA + 1`).
+@derive(std.Eq, std.Show)
+pub struct ExtremaRanges {
+    pub items: [RangeF64; 5],
+    pub len: u64,
+}
+
+pub fn ExtremaRanges.from_extrema(ext: Roots4) -> ExtremaRanges {
+    let z = RangeF64.new(0.0, 0.0)
+    let out = ExtremaRanges { items: [z, z, z, z, z], len: 0u64 }
+    let t0: f64 = 0.0
+    let i: u64 = 0u64
+    while i < ext.len {
+        let t = ext.items[i]
+        out.items[out.len] = RangeF64.new(t0, t)
+        out.len += 1u64
+        t0 = t
+        i += 1u64
+    }
+    out.items[out.len] = RangeF64.new(t0, 1.0)
+    out.len += 1u64
+    out
+}
+
+/// Two quadratic factors `(alpha, beta)` representing `x^2 + alpha*x + beta = 0`.
+@derive(Copy, std.Eq, std.Show)
+pub struct QuadFactors2 {
+    pub a1: f64,
+    pub b1: f64,
+    pub a2: f64,
+    pub b2: f64,
+}
+
+/// Nearest position on a curve to a query point.
+@derive(Copy, std.Eq, std.Show)
+pub struct Nearest {
+    /// Squared Euclidean distance from the curve point to the query point.
+    pub distance_sq: f64,
+    /// Parameter `t` in `[0, 1]` of the nearest point on the curve.
+    pub t: f64,
+}
+
+pub fn Nearest.new(distance_sq: f64, t: f64) -> Nearest {
+    Nearest { distance_sq, t }
+}
+
+/// Intersection between a `Line` and a `PathSeg` (or curve).
+@derive(Copy, std.Eq, std.Show)
+pub struct LineIntersection {
+    /// Parameter along the probe `Line` in `[0, 1]`.
+    pub line_t: f64,
+    /// Parameter along the intersected segment (nominally in `[0, 1]`).
+    pub segment_t: f64,
+}
+
+pub fn LineIntersection.new(line_t: f64, segment_t: f64) -> LineIntersection {
+    LineIntersection { line_t, segment_t }
+}
+
+pub fn LineIntersection.is_finite(me: LineIntersection) -> bool {
+    me.line_t.is_finite() && me.segment_t.is_finite()
+}
+
+pub fn LineIntersection.is_nan(me: LineIntersection) -> bool {
+    me.line_t.is_nan() || me.segment_t.is_nan()
+}
+
+/// Up to 3 line-segment intersections stored inline on the stack (zero heap allocation).
+@derive(Copy, std.Eq, std.Show)
+pub struct LineIntersections {
+    pub items: [LineIntersection; 3],
+    pub len: u64,
+}
+
+pub fn LineIntersections.new() -> LineIntersections {
+    let z = LineIntersection.new(0.0, 0.0)
+    LineIntersections { items: [z, z, z], len: 0u64 }
+}
+
+pub fn LineIntersections.push(mut me: LineIntersections, hit: LineIntersection) {
+    if me.len < 3u64 {
+        me.items[me.len] = hit
+        me.len += 1u64
+    }
+}
+
+pub fn LineIntersections.is_empty(me: LineIntersections) -> bool {
+    me.len == 0u64
+}
+
+pub fn LineIntersections.get(me: LineIntersections, i: u64) -> Option<LineIntersection> {
+    if i < me.len { .Some(me.items[i]) } else { .None }
+}
+
+// ===========================================================================
+// Polynomial solvers (quadratic, cubic, quartic, quintic-on-interval)
+// ===========================================================================
+
+/// Find real roots of `c0 + c1 * x + c2 * x^2 = 0`.
+/// Matches `kurbo::common::solve_quadratic` numerically and handles degenerate/near-linear cases.
+pub fn solve_quadratic(c0: f64, c1: f64, c2: f64) -> Roots2 {
+    let result = Roots2.new()
+    let c2_recip = 1.0 / c2
+    let sc0 = c0 * c2_recip
+    let sc1 = c1 * c2_recip
+    if !sc0.is_finite() || !sc1.is_finite() {
+        let root = -c0 / c1
+        if root.is_finite() {
+            result.push(root)
+        } else if c0 == 0.0 && c1 == 0.0 {
+            result.push(0.0)
+        }
+        return result
+    }
+    let arg = sc1 * sc1 - 4.0 * sc0
+    let root1: f64 = if !arg.is_finite() {
+        -sc1
+    } else {
+        if arg < 0.0 {
+            return result
+        } else if arg == 0.0 {
+            result.push(-0.5 * sc1)
+            return result
+        }
+        -0.5 * (sc1 + arg.sqrt().copysign(sc1))
+    }
+    let root2 = sc0 / root1
+    if root2.is_finite() {
+        if root2 > root1 {
+            result.push(root1)
+            result.push(root2)
+        } else {
+            result.push(root2)
+            result.push(root1)
+        }
+    } else {
+        result.push(root1)
+    }
+    result
+}
+
+/// Find real roots of `c0 + c1 * x + c2 * x^2 + c3 * x^3 = 0`.
+/// Direct port of Jim Blinn's / Moments-in-Graphics cubic solver used in `kurbo 0.13.2`.
+pub fn solve_cubic(c0: f64, c1: f64, c2: f64, c3: f64) -> Roots3 {
+    let result = Roots3.new()
+    let c3_recip = 1.0 / c3
+    let onethird: f64 = 1.0 / 3.0
+    let scaled_c2 = c2 * (onethird * c3_recip)
+    let scaled_c1 = c1 * (onethird * c3_recip)
+    let scaled_c0 = c0 * c3_recip
+    if !(scaled_c0.is_finite() && scaled_c1.is_finite() && scaled_c2.is_finite()) {
+        let q = solve_quadratic(c0, c1, c2)
+        let i: u64 = 0u64
+        while i < q.len {
+            result.push(q.items[i])
+            i += 1u64
+        }
+        return result
+    }
+    let sc0 = scaled_c0
+    let sc1 = scaled_c1
+    let sc2 = scaled_c2
+    let d0 = std.f64.fma(-sc2, sc2, sc1)
+    let d1 = std.f64.fma(-sc1, sc2, sc0)
+    let d2 = sc2 * sc0 - sc1 * sc1
+    let d = 4.0 * d0 * d2 - d1 * d1
+    let de = std.f64.fma(-2.0 * sc2, d0, d1)
+    if d < 0.0 {
+        let sq = (-0.25 * d).sqrt()
+        let r = -0.5 * de
+        let t1 = (r + sq).cbrt() + (r - sq).cbrt()
+        result.push(t1 - sc2)
+    } else if d == 0.0 {
+        let t1 = (-d0).sqrt().copysign(de)
+        result.push(t1 - sc2)
+        result.push(-2.0 * t1 - sc2)
+    } else {
+        let th = d.sqrt().atan2(-de) * onethird
+        let (th_sin, th_cos) = th.sin_cos()
+        let r0 = th_cos
+        let ss3 = th_sin * 3.0f64.sqrt()
+        let r1 = 0.5 * (-th_cos + ss3)
+        let r2 = 0.5 * (-th_cos - ss3)
+        let t = 2.0 * (-d0).sqrt()
+        result.push(std.f64.fma(t, r0, -sc2))
+        result.push(std.f64.fma(t, r1, -sc2))
+        result.push(std.f64.fma(t, r2, -sc2))
+    }
+    result
+}
+
+priv fn eps_rel(raw: f64, a: f64) -> f64 {
+    if a == 0.0 {
+        raw.abs()
+    } else {
+        ((raw - a) / a).abs()
+    }
+}
+
+priv fn calc_eps_q(a: f64, b: f64, c: f64, a1: f64, b1: f64, a2: f64, b2: f64) -> f64 {
+    let eps_a = eps_rel(a1 + a2, a)
+    let eps_b = eps_rel(b1 + a1 * a2 + b2, b)
+    let eps_c = eps_rel(b1 * a2 + a1 * b2, c)
+    eps_a + eps_b + eps_c
+}
+
+priv fn calc_eps_t(a: f64, b: f64, c: f64, d: f64, a1: f64, b1: f64, a2: f64, b2: f64) -> f64 {
+    calc_eps_q(a, b, c, a1, b1, a2, b2) + eps_rel(b1 * b2, d)
+}
+
+/// Dominant real root of depressed cubic `x^3 + g * x + h = 0` (Orellana & De Michele §2.2).
+priv fn depressed_cubic_dominant(g: f64, h: f64) -> f64 {
+    let q = (-1.0 / 3.0) * g
+    let r = 0.5 * h
+    let k: Option<f64> = if q.abs() < 1e102 && r.abs() < 1e154 {
+        .None
+    } else if q.abs() < r.abs() {
+        let qr = q / r
+        .Some(1.0 - q * (qr * qr))
+    } else {
+        let rq = r / q
+        .Some(q.signum() * ((rq * rq) / q - 1.0))
+    }
+    let phi_0: f64 = if k.is_some() && r == 0.0 {
+        if g > 0.0 { 0.0 } else { (-g).sqrt() }
+    } else {
+        let trig_branch: bool = match k {
+            .Some(kv) => kv < 0.0,
+            .None => r * r < q * q * q,
+        }
+        if trig_branch {
+            let t = if k.is_some() {
+                r / q / q.sqrt()
+            } else {
+                r / (q * q * q).sqrt()
+            }
+            -2.0 * q.sqrt() * (t.abs().acos() * (1.0 / 3.0)).cos().copysign(t)
+        } else {
+            let inner: f64 = match k {
+                .Some(kv) => {
+                    if q.abs() < r.abs() {
+                        -r * (1.0 + kv.sqrt())
+                    } else {
+                        -r - (q.abs().sqrt() * q * kv.sqrt()).copysign(r)
+                    }
+                },
+                .None => -r - (r * r - q * q * q).sqrt().copysign(r),
+            }
+            let a = inner.cbrt()
+            let b = if a == 0.0 { 0.0 } else { q / a }
+            a + b
+        }
+    }
+    let x = phi_0
+    let f = (x * x + g) * x + h
+    let eps_m: f64 = 2.22045e-16
+    if f.abs() < eps_m * (x * x * x).max(g * x).max(h) {
+        return x
+    }
+    let iter: u64 = 0u64
+    while iter < 8u64 {
+        let delt_f = 3.0 * x * x + g
+        if delt_f == 0.0 {
+            break
+        }
+        let new_x = x - f / delt_f
+        let new_f = (new_x * new_x + g) * new_x + h
+        if new_f == 0.0 {
+            return new_x
+        }
+        if new_f.abs() >= f.abs() {
+            break
+        }
+        x = new_x
+        f = new_f
+        iter += 1u64
+    }
+    x
+}
+
+/// Factor monic quartic `x^4 + a x^3 + b x^2 + c x + d` into two real quadratics
+/// `(x^2 + a1 x + b1)(x^2 + a2 x + b2)`. Returns `.None` on overflow or no real factorization.
+pub fn factor_quartic_inner(a: f64, b: f64, c: f64, d: f64, rescale: bool) -> Option<QuadFactors2> {
+    let disc = 9.0 * a * a - 24.0 * b
+    let s = if disc >= 0.0 {
+        -2.0 * b / (3.0 * a + disc.sqrt().copysign(a))
+    } else {
+        -0.25 * a
+    }
+    let a_prime = a + 4.0 * s
+    let b_prime = b + 3.0 * s * (a + 2.0 * s)
+    let c_prime = c + s * (2.0 * b + s * (3.0 * a + 4.0 * s))
+    let d_prime = d + s * (c + s * (b + s * (a + s)))
+
+    let k_c: f64 = 3.49e102
+    let (g_prime, h_prime): (f64, f64) = if rescale {
+        let a_s = a_prime / k_c
+        let b_s = b_prime / k_c
+        let c_s = c_prime / k_c
+        let d_s = d_prime / k_c
+        let g = a_s * c_s - (4.0 / k_c) * d_s - (1.0 / 3.0) * (b_s * b_s)
+        let h = (a_s * c_s + (8.0 / k_c) * d_s - (2.0 / 9.0) * (b_s * b_s)) * (1.0 / 3.0) * b_s
+            - c_s * (c_s / k_c)
+            - (a_s * a_s) * d_s
+        (g, h)
+    } else {
+        let g = a_prime * c_prime - 4.0 * d_prime - (1.0 / 3.0) * (b_prime * b_prime)
+        let h = (a_prime * c_prime + 8.0 * d_prime - (2.0 / 9.0) * (b_prime * b_prime))
+            * (1.0 / 3.0)
+            * b_prime
+            - (c_prime * c_prime)
+            - (a_prime * a_prime) * d_prime
+        (g, h)
+    }
+    if !(g_prime.is_finite() && h_prime.is_finite()) {
+        return .None
+    }
+    let phi_raw = depressed_cubic_dominant(g_prime, h_prime)
+    let phi = if rescale { phi_raw * k_c } else { phi_raw }
+    let l_1 = a * 0.5
+    let l_3 = (1.0 / 6.0) * b + 0.5 * phi
+    let delt_2 = c - a * l_3
+    let d_2_cand_1 = (2.0 / 3.0) * b - phi - l_1 * l_1
+    let l_2_cand_1 = 0.5 * delt_2 / d_2_cand_1
+    let l_2_cand_2 = 2.0 * (d - l_3 * l_3) / delt_2
+    let d_2_cand_2 = 0.5 * delt_2 / l_2_cand_2
+    let d_2_cands: [f64; 3] = [d_2_cand_1, d_2_cand_2, d_2_cand_1]
+    let l_2_cands: [f64; 3] = [l_2_cand_1, l_2_cand_2, l_2_cand_2]
+    let d_2_best: f64 = 0.0
+    let l_2_best: f64 = 0.0
+    let eps_l_best: f64 = 0.0
+    let ci: u64 = 0u64
+    while ci < 3u64 {
+        let d_2 = d_2_cands[ci]
+        let l_2 = l_2_cands[ci]
+        let eps_0 = eps_rel(d_2 + l_1 * l_1 + 2.0 * l_3, b)
+        let eps_1 = eps_rel(2.0 * (d_2 * l_2 + l_1 * l_3), c)
+        let eps_2 = eps_rel(d_2 * l_2 * l_2 + l_3 * l_3, d)
+        let eps_l = eps_0 + eps_1 + eps_2
+        if ci == 0u64 || eps_l < eps_l_best {
+            d_2_best = d_2
+            l_2_best = l_2
+            eps_l_best = eps_l
+        }
+        ci += 1u64
+    }
+    let d_2 = d_2_best
+    let l_2 = l_2_best
+    let alpha_1: f64 = 0.0
+    let beta_1: f64 = 0.0
+    let alpha_2: f64 = 0.0
+    let beta_2: f64 = 0.0
+    let d2_scale = (b.abs() + phi.abs() + l_1 * l_1).max(1.0)
+    let is_biquad = d_2 == 0.0
+        || (d_2.abs() <= 1e-12 * d2_scale && delt_2.abs() <= 1e-12 * d2_scale)
+    if is_biquad {
+        let d_3 = d - l_3 * l_3
+        if d_3 > 0.0 {
+            return .None
+        }
+        let sq3 = (-d_3).sqrt()
+        alpha_1 = l_1
+        beta_1 = l_3 + sq3
+        alpha_2 = l_1
+        beta_2 = l_3 - sq3
+        if beta_1.abs() > beta_2.abs() {
+            beta_2 = d / beta_1
+        } else if beta_2.abs() > beta_1.abs() {
+            beta_1 = d / beta_2
+        }
+    } else if d_2 < 0.0 {
+        let sq = (-d_2).sqrt()
+        alpha_1 = l_1 + sq
+        beta_1 = l_3 + sq * l_2
+        alpha_2 = l_1 - sq
+        beta_2 = l_3 - sq * l_2
+        if beta_2.abs() < beta_1.abs() {
+            beta_2 = d / beta_1
+        } else if beta_2.abs() > beta_1.abs() {
+            beta_1 = d / beta_2
+        }
+        if alpha_1.abs() != alpha_2.abs() {
+            let ca1: [f64; 3] = [0.0, 0.0, 0.0]
+            let ca2: [f64; 3] = [0.0, 0.0, 0.0]
+            if alpha_1.abs() < alpha_2.abs() {
+                ca1[0u64] = a - alpha_2
+                ca2[0u64] = alpha_2
+                ca1[1u64] = (c - beta_1 * alpha_2) / beta_2
+                ca2[1u64] = alpha_2
+                ca1[2u64] = (b - beta_2 - beta_1) / alpha_2
+                ca2[2u64] = alpha_2
+            } else {
+                ca1[0u64] = alpha_1
+                ca2[0u64] = a - alpha_1
+                ca1[1u64] = alpha_1
+                ca2[1u64] = (c - alpha_1 * beta_2) / beta_1
+                ca1[2u64] = alpha_1
+                ca2[2u64] = (b - beta_2 - beta_1) / alpha_1
+            }
+            let eps_q_best: f64 = 0.0
+            let k: u64 = 0u64
+            while k < 3u64 {
+                let a1 = ca1[k]
+                let a2 = ca2[k]
+                if a1.is_finite() && a2.is_finite() {
+                    let eps_q = calc_eps_q(a, b, c, a1, beta_1, a2, beta_2)
+                    if k == 0u64 || eps_q < eps_q_best {
+                        alpha_1 = a1
+                        alpha_2 = a2
+                        eps_q_best = eps_q
+                    }
+                }
+                k += 1u64
+            }
+        }
+    } else {
+        return .None
+    }
+    let eps_t = calc_eps_t(a, b, c, d, alpha_1, beta_1, alpha_2, beta_2)
+    let iter: u64 = 0u64
+    while iter < 8u64 {
+        if eps_t == 0.0 {
+            break
+        }
+        let f_0 = beta_1 * beta_2 - d
+        let f_1 = beta_1 * alpha_2 + alpha_1 * beta_2 - c
+        let f_2 = beta_1 + alpha_1 * alpha_2 + beta_2 - b
+        let f_3 = alpha_1 + alpha_2 - a
+        let c_1 = alpha_1 - alpha_2
+        let det_j = beta_1 * beta_1 - beta_1 * (alpha_2 * c_1 + 2.0 * beta_2)
+            + beta_2 * (alpha_1 * c_1 + beta_2)
+        if det_j == 0.0 {
+            break
+        }
+        let inv = 1.0 / det_j
+        let c_2 = beta_2 - beta_1
+        let c_3 = beta_1 * alpha_2 - alpha_1 * beta_2
+        let dz_0 = c_1 * f_0 + c_2 * f_1 + c_3 * f_2 - (beta_1 * c_2 + alpha_1 * c_3) * f_3
+        let dz_1 = (alpha_1 * c_1 + c_2) * f_0
+            - beta_1 * c_1 * f_1
+            - beta_1 * c_2 * f_2
+            - beta_1 * c_3 * f_3
+        let dz_2 = -c_1 * f_0 - c_2 * f_1 - c_3 * f_2 + (alpha_2 * c_3 + beta_2 * c_2) * f_3
+        let dz_3 = -(alpha_2 * c_1 + c_2) * f_0
+            + beta_2 * c_1 * f_1
+            + beta_2 * c_2 * f_2
+            + beta_2 * c_3 * f_3
+        let a1 = alpha_1 - inv * dz_0
+        let b1 = beta_1 - inv * dz_1
+        let a2 = alpha_2 - inv * dz_2
+        let b2 = beta_2 - inv * dz_3
+        let new_eps_t = calc_eps_t(a, b, c, d, a1, b1, a2, b2)
+        if new_eps_t < eps_t {
+            alpha_1 = a1
+            beta_1 = b1
+            alpha_2 = a2
+            beta_2 = b2
+            eps_t = new_eps_t
+        } else {
+            break
+        }
+        iter += 1u64
+    }
+    .Some(QuadFactors2 { a1: alpha_1, b1: beta_1, a2: alpha_2, b2: beta_2 })
+}
+
+priv fn solve_quartic_inner(a: f64, b: f64, c: f64, d: f64, rescale: bool) -> Option<Roots4> {
+    let .Some(qf) = factor_quartic_inner(a, b, c, d, rescale) else {
+        return .None
+    }
+    let out = Roots4.new()
+    let r1 = solve_quadratic(qf.b1, qf.a1, 1.0)
+    let i: u64 = 0u64
+    while i < r1.len {
+        out.push(r1.items[i])
+        i += 1u64
+    }
+    let r2 = solve_quadratic(qf.b2, qf.a2, 1.0)
+    let j: u64 = 0u64
+    while j < r2.len {
+        out.push(r2.items[j])
+        j += 1u64
+    }
+    .Some(out)
+}
+
+/// Find real roots of `c0 + c1 * x + c2 * x^2 + c3 * x^3 + c4 * x^4 = 0`.
+/// Direct port of Orellana & De Michele Algorithm 1010 from `kurbo 0.13.2`.
+pub fn solve_quartic(c0: f64, c1: f64, c2: f64, c3: f64, c4: f64) -> Roots4 {
+    if c4 == 0.0 {
+        let cub = solve_cubic(c0, c1, c2, c3)
+        let out = Roots4.new()
+        let i: u64 = 0u64
+        while i < cub.len {
+            out.push(cub.items[i])
+            i += 1u64
+        }
+        return out
+    }
+    if c0 == 0.0 {
+        let cub = solve_cubic(c1, c2, c3, c4)
+        let out = Roots4.new()
+        let i: u64 = 0u64
+        while i < cub.len {
+            out.push(cub.items[i])
+            i += 1u64
+        }
+        out.push(0.0)
+        return out
+    }
+    let a = c3 / c4
+    let b = c2 / c4
+    let c = c1 / c4
+    let d = c0 / c4
+    if solve_quartic_inner(a, b, c, d, false) is .Some(res) {
+        return res
+    }
+    let k_q: f64 = 7.16e76
+    let k2 = k_q * k_q
+    let k3 = k2 * k_q
+    let k4 = k2 * k2
+    let ra = a / k_q
+    let rb = b / k2
+    let rc = c / k3
+    let rd = d / k4
+    if solve_quartic_inner(ra, rb, rc, rd, false) is .Some(res) {
+        let out = Roots4.new()
+        let i: u64 = 0u64
+        while i < res.len {
+            out.push(res.items[i] * k_q)
+            i += 1u64
+        }
+        return out
+    }
+    if solve_quartic_inner(ra, rb, rc, rd, true) is .Some(res) {
+        let out = Roots4.new()
+        let i: u64 = 0u64
+        while i < res.len {
+            out.push(res.items[i] * k_q)
+            i += 1u64
+        }
+        return out
+    }
+    Roots4.new()
+}
+
+// ===========================================================================
+// ITP Zero-Crossing Solver
+// ===========================================================================
+
+/// Solve `f(x) = 0` on `[a, b]` using the ITP method (assumed `ya < 0.0` and `yb > 0.0`).
+/// Matches `kurbo::common::solve_itp` with overflow-safe shift clamping.
+pub fn solve_itp(
+    a_in: f64,
+    b_in: f64,
+    epsilon_in: f64,
+    n0: u64,
+    k1: f64,
+    ya_in: f64,
+    yb_in: f64,
+    f: (f64) -> f64,
+) -> f64 {
+    let a = a_in
+    let b = b_in
+    let ya = ya_in
+    let yb = yb_in
+    if !(a < b) || !a.is_finite() || !b.is_finite() {
+        return 0.5 * (a + b)
+    }
+    let magnitude = a.abs().max(b.abs())
+    let min_sub = std.f64.from_bits(1u64)
+    let epsilon = epsilon_in.max(std.f64.EPSILON * magnitude).max(min_sub)
+    let n1_2_f = (((b - a) / epsilon).log2().ceil() - 1.0).max(0.0)
+    let n1_2: u64 = if n1_2_f > 60.0 { 60u64 } else { n1_2_f.to_u64() }
+    let n0_clamped: u64 = if n0 > 10u64 { 10u64 } else { n0 }
+    let nmax: u64 = n0_clamped + n1_2
+    let scale_pow: f64 = if nmax < 63u64 {
+        (1u64 << nmax).to_f64()
+    } else {
+        nmax.to_f64().exp2()
+    }
+    let scaled_epsilon = epsilon * scale_pow
+    let guard: u64 = 0u64
+    while b - a > 2.0 * epsilon && guard < 128u64 {
+        let x1_2 = 0.5 * (a + b)
+        let r = (scaled_epsilon - 0.5 * (b - a)).max(0.0)
+        let denom = yb - ya
+        let xf = if denom != 0.0 { (yb * a - ya * b) / denom } else { x1_2 }
+        let sigma = x1_2 - xf
+        let ba = b - a
+        let delta = k1 * (ba * ba)
+        let xt = if delta <= sigma.abs() {
+            xf + delta.copysign(sigma)
+        } else {
+            x1_2
+        }
+        let xitp = if (xt - x1_2).abs() <= r {
+            xt
+        } else {
+            x1_2 - r.copysign(sigma)
+        }
+        let yitp = f(xitp)
+        if yitp > 0.0 {
+            b = xitp
+            yb = yitp
+        } else if yitp < 0.0 {
+            a = xitp
+            ya = yitp
+        } else {
+            return xitp
+        }
+        scaled_epsilon *= 0.5
+        guard += 1u64
+    }
+    0.5 * (a + b)
+}
+
+// ===========================================================================
+// Zero-allocation Quintic-on-Interval Root Solver (Rolle + ITP)
+// ===========================================================================
+
+@inline
+priv fn eval_poly5(c: [f64; 6], deg: u64, t: f64) -> f64 {
+    let acc = c[deg]
+    let i = deg
+    while i > 0u64 {
+        i -= 1u64
+        acc = acc * t + c[i]
+    }
+    acc
+}
+
+@inline
+priv fn eval_poly5_deriv(c: [f64; 6], deg: u64, t: f64) -> f64 {
+    let acc = c[deg] * deg.to_f64()
+    let i = deg
+    while i > 1u64 {
+        i -= 1u64
+        acc = acc * t + c[i] * i.to_f64()
+    }
+    acc
+}
+
+@inline
+priv fn polish_poly_root(c: [f64; 6], deg: u64, lo: f64, hi: f64, x0: f64) -> f64 {
+    let x = x0
+    let k: u64 = 0u64
+    while k < 6u64 {
+        let fx = eval_poly5(c, deg, x)
+        if fx == 0.0 {
+            break
+        }
+        let dfx = eval_poly5_deriv(c, deg, x)
+        if dfx == 0.0 || !dfx.is_finite() {
+            break
+        }
+        let nx = x - fx / dfx
+        if !(nx >= lo && nx <= hi) {
+            break
+        }
+        let step = (nx - x).abs()
+        x = nx
+        if step <= 1e-15 {
+            break
+        }
+        k += 1u64
+    }
+    x
+}
+
+/// Push a root into `out` if it is not a duplicate within `dedup_eps`.
+priv fn push_unique_root(mut out: Roots5, r: f64, dedup_eps: f64) {
+    if out.len > 0u64 && (r - out.items[out.len - 1u64]).abs() <= dedup_eps {
+        return
+    }
+    out.push(r)
+}
+
+/// Isolate roots of a polynomial of degree `deg` (3, 4, or 5) on `[a, b]` given the
+/// ascending critical points `crits` of its derivative in `(a, b)`.
+priv fn solve_poly_from_crits(
+    c: [f64; 6],
+    deg: u64,
+    a: f64,
+    b: f64,
+    crits: Roots5,
+    tol: f64,
+) -> Roots5 {
+    let out = Roots5.new()
+    // Build bracket endpoints: [a, crits[0], ..., crits[k-1], b]
+    let pts: [f64; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let n_pts: u64 = 0u64
+    pts[n_pts] = a
+    n_pts += 1u64
+    let ci: u64 = 0u64
+    while ci < crits.len {
+        let cr = crits.items[ci]
+        if cr > pts[n_pts - 1u64] && cr < b {
+            pts[n_pts] = cr
+            n_pts += 1u64
+        }
+        ci += 1u64
+    }
+    pts[n_pts] = b
+    n_pts += 1u64
+
+    let dedup_eps = (tol * 2.0).max(1e-13)
+    let lo = pts[0u64]
+    let ylo = eval_poly5(c, deg, lo)
+    if ylo == 0.0 {
+        push_unique_root(mut out, lo, dedup_eps)
+    }
+
+    let idx: u64 = 0u64
+    while idx + 1u64 < n_pts {
+        let hi = pts[idx + 1u64]
+        let yhi = eval_poly5(c, deg, hi)
+        if yhi == 0.0 {
+            push_unique_root(mut out, hi, dedup_eps)
+        } else if ylo < 0.0 && yhi > 0.0 {
+            let k1 = 0.2 / (hi - lo)
+            let raw_root = solve_itp(lo, hi, tol, 1u64, k1, ylo, yhi) { x =>
+                eval_poly5(c, deg, x)
+            }
+            let root = polish_poly_root(c, deg, lo, hi, raw_root)
+            push_unique_root(mut out, root, dedup_eps)
+        } else if ylo > 0.0 && yhi < 0.0 {
+            let k1 = 0.2 / (hi - lo)
+            let raw_root = solve_itp(lo, hi, tol, 1u64, k1, -ylo, -yhi) { x =>
+                -eval_poly5(c, deg, x)
+            }
+            let root = polish_poly_root(c, deg, lo, hi, raw_root)
+            push_unique_root(mut out, root, dedup_eps)
+        } else if idx + 1u64 < n_pts - 1u64 && yhi.abs() <= 1e-14 {
+            // Double/even-multiplicity root touching zero at an interior critical point.
+            push_unique_root(mut out, hi, dedup_eps)
+        }
+        lo = hi
+        ylo = yhi
+        idx += 1u64
+    }
+    out
+}
+
+/// Find all real roots in `[a, b]` of a polynomial `c0 + c1*t + ... + c5*t^5 = 0`
+/// to within `accuracy`, using zero heap allocations (Rolle's theorem + ITP).
+/// Used by `CubicBez.nearest` for exact parity with `polycool::Poly::roots_between`.
+pub fn solve_quintic_between(coeffs: [f64; 6], a: f64, b: f64, accuracy: f64) -> Roots5 {
+    let empty = Roots5.new()
+    if !(a < b) || !a.is_finite() || !b.is_finite() {
+        return empty
+    }
+    let max_c: f64 = 0.0
+    let k: u64 = 0u64
+    while k < 6u64 {
+        let v = coeffs[k]
+        if !v.is_finite() {
+            return empty
+        }
+        max_c = max_c.max(v.abs())
+        k += 1u64
+    }
+    if max_c == 0.0 {
+        return empty
+    }
+    let inv_max = 1.0 / max_c
+    let c: [f64; 6] = [
+        coeffs[0u64] * inv_max,
+        coeffs[1u64] * inv_max,
+        coeffs[2u64] * inv_max,
+        coeffs[3u64] * inv_max,
+        coeffs[4u64] * inv_max,
+        coeffs[5u64] * inv_max,
+    ]
+    let deg: u64 = 5u64
+    while deg > 0u64 && c[deg].abs() <= 1e-15 {
+        deg -= 1u64
+    }
+    if deg == 0u64 {
+        return empty
+    }
+    if deg == 1u64 {
+        let r = -c[0u64] / c[1u64]
+        if r.is_finite() && r >= a && r <= b {
+            empty.push(r)
+        }
+        return empty
+    }
+    if deg == 2u64 {
+        let qr = solve_quadratic(c[0u64], c[1u64], c[2u64])
+        let i: u64 = 0u64
+        while i < qr.len {
+            let r = qr.items[i]
+            if r >= a && r <= b {
+                empty.push(r)
+            }
+            i += 1u64
+        }
+        return empty
+    }
+
+    let base_tol: f64 = if accuracy > 0.0 && accuracy.is_finite() {
+        (accuracy * 0.1).max(1e-14)
+    } else {
+        1e-12
+    }
+    let d1_tol = (base_tol * 0.1).max(1e-14)
+    let d2_tol = (d1_tol * 0.1).max(1e-14)
+
+    if deg == 3u64 {
+        // Derivative of cubic is quadratic: c1 + 2 c2 t + 3 c3 t^2
+        let d1_roots = solve_quadratic(c[1u64], 2.0 * c[2u64], 3.0 * c[3u64])
+        let crits = Roots5.new()
+        let i: u64 = 0u64
+        while i < d1_roots.len {
+            let r = d1_roots.items[i]
+            if r > a && r < b {
+                crits.push(r)
+            }
+            i += 1u64
+        }
+        return solve_poly_from_crits(c, 3u64, a, b, crits, base_tol)
+    }
+
+    if deg == 4u64 {
+        // P'(t) = c1 + 2 c2 t + 3 c3 t^2 + 4 c4 t^3
+        // P''(t) = 2 c2 + 6 c3 t + 12 c4 t^2
+        let d1: [f64; 6] = [c[1u64], 2.0 * c[2u64], 3.0 * c[3u64], 4.0 * c[4u64], 0.0, 0.0]
+        let d2_roots = solve_quadratic(2.0 * c[2u64], 6.0 * c[3u64], 12.0 * c[4u64])
+        let crits2 = Roots5.new()
+        let i: u64 = 0u64
+        while i < d2_roots.len {
+            let r = d2_roots.items[i]
+            if r > a && r < b {
+                crits2.push(r)
+            }
+            i += 1u64
+        }
+        let crits1 = solve_poly_from_crits(d1, 3u64, a, b, crits2, d1_tol)
+        return solve_poly_from_crits(c, 4u64, a, b, crits1, base_tol)
+    }
+
+    // deg == 5:
+    // P'(t)   = c1 + 2 c2 t + 3 c3 t^2 + 4 c4 t^3 + 5 c5 t^4
+    // P''(t)  = 2 c2 + 6 c3 t + 12 c4 t^2 + 20 c5 t^3
+    // P'''(t) = 6 c3 + 24 c4 t + 60 c5 t^2
+    let d1: [f64; 6] = [
+        c[1u64],
+        2.0 * c[2u64],
+        3.0 * c[3u64],
+        4.0 * c[4u64],
+        5.0 * c[5u64],
+        0.0,
+    ]
+    let d2: [f64; 6] = [
+        2.0 * c[2u64],
+        6.0 * c[3u64],
+        12.0 * c[4u64],
+        20.0 * c[5u64],
+        0.0,
+        0.0,
+    ]
+    let d3_roots = solve_quadratic(6.0 * c[3u64], 24.0 * c[4u64], 60.0 * c[5u64])
+    let crits3 = Roots5.new()
+    let i: u64 = 0u64
+    while i < d3_roots.len {
+        let r = d3_roots.items[i]
+        if r > a && r < b {
+            crits3.push(r)
+        }
+        i += 1u64
+    }
+    let crits2 = solve_poly_from_crits(d2, 3u64, a, b, crits3, d2_tol)
+    let crits1 = solve_poly_from_crits(d1, 4u64, a, b, crits2, d1_tol)
+    solve_poly_from_crits(c, 5u64, a, b, crits1, base_tol)
+}
+
+// ===========================================================================
+// Gauss-Legendre Quadrature Tables (exact kurbo 0.13.2 coefficients)
+// ===========================================================================
+
+pub const GAUSS_LEGENDRE_COEFFS_8: [(f64, f64); 8] = [
+    (0.3626837833783620, -0.1834346424956498),
+    (0.3626837833783620, 0.1834346424956498),
+    (0.3137066458778873, -0.5255324099163290),
+    (0.3137066458778873, 0.5255324099163290),
+    (0.2223810344533745, -0.7966664774136267),
+    (0.2223810344533745, 0.7966664774136267),
+    (0.1012285362903763, -0.9602898564975363),
+    (0.1012285362903763, 0.9602898564975363),
+]
+
+pub const GAUSS_LEGENDRE_COEFFS_8_HALF: [(f64, f64); 4] = [
+    (0.3626837833783620, 0.1834346424956498),
+    (0.3137066458778873, 0.5255324099163290),
+    (0.2223810344533745, 0.7966664774136267),
+    (0.1012285362903763, 0.9602898564975363),
+]
+
+pub const GAUSS_LEGENDRE_COEFFS_9: [(f64, f64); 9] = [
+    (0.3302393550012598, 0.0000000000000000),
+    (0.1806481606948574, -0.8360311073266358),
+    (0.1806481606948574, 0.8360311073266358),
+    (0.0812743883615744, -0.9681602395076261),
+    (0.0812743883615744, 0.9681602395076261),
+    (0.3123470770400029, -0.3242534234038089),
+    (0.3123470770400029, 0.3242534234038089),
+    (0.2606106964029354, -0.6133714327005904),
+    (0.2606106964029354, 0.6133714327005904),
+]
+
+pub const GAUSS_LEGENDRE_COEFFS_16_HALF: [(f64, f64); 8] = [
+    (0.1894506104550685, 0.0950125098376374),
+    (0.1826034150449236, 0.2816035507792589),
+    (0.1691565193950025, 0.4580167776572274),
+    (0.1495959888165767, 0.6178762444026438),
+    (0.1246289712555339, 0.7554044083550030),
+    (0.0951585116824928, 0.8656312023878318),
+    (0.0622535239386479, 0.9445750230732326),
+    (0.0271524594117541, 0.9894009349916499),
+]
+
+pub const GAUSS_LEGENDRE_COEFFS_24_HALF: [(f64, f64); 12] = [
+    (0.1279381953467522, 0.0640568928626056),
+    (0.1258374563468283, 0.1911188674736163),
+    (0.1216704729278034, 0.3150426796961634),
+    (0.1155056680537256, 0.4337935076260451),
+    (0.1074442701159656, 0.5454214713888396),
+    (0.0976186521041139, 0.6480936519369755),
+    (0.0861901615319533, 0.7401241915785544),
+    (0.0733464814110803, 0.8200019859739029),
+    (0.0592985849154368, 0.8864155270044011),
+    (0.0442774388174198, 0.9382745520027328),
+    (0.0285313886289337, 0.9747285559713095),
+    (0.0123412297999872, 0.9951872199970213),
+]

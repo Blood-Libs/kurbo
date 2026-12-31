@@ -1,0 +1,1001 @@
+/// 2D geometric primitives: `Axis`, `Point`, `Vec2`, `Size`, `Insets`, `Affine`,
+/// and `TranslateScale` matching `kurbo 0.13.2`.
+namespace kurbo
+
+// ===========================================================================
+// Axis
+// ===========================================================================
+
+/// An axis in the 2D plane.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+@inline
+pub fn Axis.cross(me: Axis) -> Axis {
+    match me {
+        .Horizontal => .Vertical,
+        .Vertical => .Horizontal,
+    }
+}
+
+@inline
+pub fn Axis.pack_point(me: Axis, axis_value: f64, cross_value: f64) -> Point {
+    match me {
+        .Horizontal => Point.new(axis_value, cross_value),
+        .Vertical => Point.new(cross_value, axis_value),
+    }
+}
+
+@inline
+pub fn Axis.pack_size(me: Axis, axis_value: f64, cross_value: f64) -> Size {
+    match me {
+        .Horizontal => Size.new(axis_value, cross_value),
+        .Vertical => Size.new(cross_value, axis_value),
+    }
+}
+
+@inline
+pub fn Axis.pack_vec2(me: Axis, axis_value: f64, cross_value: f64) -> Vec2 {
+    match me {
+        .Horizontal => Vec2.new(axis_value, cross_value),
+        .Vertical => Vec2.new(cross_value, axis_value),
+    }
+}
+
+@inline
+pub fn Axis.pack_xy(me: Axis, axis_value: f64, cross_value: f64) -> (f64, f64) {
+    match me {
+        .Horizontal => (axis_value, cross_value),
+        .Vertical => (cross_value, axis_value),
+    }
+}
+
+// ===========================================================================
+// Point
+// ===========================================================================
+
+/// A 2D point.
+@derive(Copy, std.Eq, std.Show)
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub const Point.ZERO: Point = Point { x: 0.0, y: 0.0 }
+pub const Point.ORIGIN: Point = Point { x: 0.0, y: 0.0 }
+
+@inline
+pub fn Point.new(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+@inline
+pub fn Point.to_vec2(me: Point) -> Vec2 {
+    Vec2 { x: me.x, y: me.y }
+}
+
+@inline
+pub fn Point.add_vec(me: Point, v: Vec2) -> Point {
+    Point { x: me.x + v.x, y: me.y + v.y }
+}
+
+@inline
+pub fn Point.sub_vec(me: Point, v: Vec2) -> Point {
+    Point { x: me.x - v.x, y: me.y - v.y }
+}
+
+@inline
+pub fn Point.sub(me: Point, other: Point) -> Vec2 {
+    Vec2 { x: me.x - other.x, y: me.y - other.y }
+}
+
+@inline
+pub fn Point.lerp(me: Point, other: Point, t: f64) -> Point {
+    me.to_vec2().lerp(other.to_vec2(), t).to_point()
+}
+
+@inline
+pub fn Point.midpoint(me: Point, other: Point) -> Point {
+    Point { x: 0.5 * (me.x + other.x), y: 0.5 * (me.y + other.y) }
+}
+
+@inline
+pub fn Point.distance(me: Point, other: Point) -> f64 {
+    me.sub(other).hypot()
+}
+
+@inline
+pub fn Point.distance_squared(me: Point, other: Point) -> f64 {
+    me.sub(other).hypot2()
+}
+
+@inline
+pub fn Point.round(me: Point) -> Point {
+    Point { x: me.x.round(), y: me.y.round() }
+}
+
+@inline
+pub fn Point.ceil(me: Point) -> Point {
+    Point { x: me.x.ceil(), y: me.y.ceil() }
+}
+
+@inline
+pub fn Point.floor(me: Point) -> Point {
+    Point { x: me.x.floor(), y: me.y.floor() }
+}
+
+@inline
+pub fn Point.expand(me: Point) -> Point {
+    Point { x: expand_f64(me.x), y: expand_f64(me.y) }
+}
+
+@inline
+pub fn Point.trunc(me: Point) -> Point {
+    Point { x: me.x.trunc(), y: me.y.trunc() }
+}
+
+@inline
+pub fn Point.is_finite(me: Point) -> bool {
+    me.x.is_finite() && me.y.is_finite()
+}
+
+@inline
+pub fn Point.is_nan(me: Point) -> bool {
+    me.x.is_nan() || me.y.is_nan()
+}
+
+@inline
+pub fn Point.get_coord(me: Point, axis: Axis) -> f64 {
+    match axis {
+        .Horizontal => me.x,
+        .Vertical => me.y,
+    }
+}
+
+@inline
+pub fn Point.set_coord(mut me: Point, axis: Axis, value: f64) {
+    match axis {
+        .Horizontal => me.x = value,
+        .Vertical => me.y = value,
+    }
+}
+
+// ===========================================================================
+// Vec2
+// ===========================================================================
+
+/// A 2D vector.
+@derive(Copy, std.Eq, std.Show)
+pub struct Vec2 {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub const Vec2.ZERO: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+
+@inline
+pub fn Vec2.new(x: f64, y: f64) -> Vec2 {
+    Vec2 { x, y }
+}
+
+@inline
+pub fn Vec2.splat(v: f64) -> Vec2 {
+    Vec2 { x: v, y: v }
+}
+
+@inline
+pub fn Vec2.to_point(me: Vec2) -> Point {
+    Point { x: me.x, y: me.y }
+}
+
+@inline
+pub fn Vec2.to_size(me: Vec2) -> Size {
+    Size { width: me.x, height: me.y }
+}
+
+@inline
+pub fn Vec2.add(me: Vec2, other: Vec2) -> Vec2 {
+    Vec2 { x: me.x + other.x, y: me.y + other.y }
+}
+
+@inline
+pub fn Vec2.sub(me: Vec2, other: Vec2) -> Vec2 {
+    Vec2 { x: me.x - other.x, y: me.y - other.y }
+}
+
+@inline
+pub fn Vec2.neg(me: Vec2) -> Vec2 {
+    Vec2 { x: -me.x, y: -me.y }
+}
+
+@inline
+pub fn Vec2.mul(me: Vec2, s: f64) -> Vec2 {
+    Vec2 { x: me.x * s, y: me.y * s }
+}
+
+@inline
+pub fn Vec2.div(me: Vec2, s: f64) -> Vec2 {
+    me.mul(1.0 / s)
+}
+
+@inline
+pub fn Vec2.div_exact(me: Vec2, divisor: f64) -> Vec2 {
+    Vec2 { x: me.x / divisor, y: me.y / divisor }
+}
+
+@inline
+pub fn Vec2.dot(me: Vec2, other: Vec2) -> f64 {
+    me.x * other.x + me.y * other.y
+}
+
+@inline
+pub fn Vec2.cross(me: Vec2, other: Vec2) -> f64 {
+    me.x * other.y - me.y * other.x
+}
+
+@inline
+pub fn Vec2.hypot2(me: Vec2) -> f64 {
+    me.x * me.x + me.y * me.y
+}
+
+@inline
+pub fn Vec2.length_squared(me: Vec2) -> f64 {
+    me.hypot2()
+}
+
+@inline
+pub fn Vec2.hypot(me: Vec2) -> f64 {
+    me.hypot2().sqrt()
+}
+
+@inline
+pub fn Vec2.length(me: Vec2) -> f64 {
+    me.hypot()
+}
+
+@inline
+pub fn Vec2.atan2(me: Vec2) -> f64 {
+    me.y.atan2(me.x)
+}
+
+@inline
+pub fn Vec2.angle(me: Vec2) -> f64 {
+    me.atan2()
+}
+
+@inline
+pub fn Vec2.from_angle(th: f64) -> Vec2 {
+    let (s, c) = th.sin_cos()
+    Vec2 { x: c, y: s }
+}
+
+@inline
+pub fn Vec2.lerp(me: Vec2, other: Vec2, t: f64) -> Vec2 {
+    me.add(other.sub(me).mul(t))
+}
+
+@inline
+pub fn Vec2.normalize(me: Vec2) -> Vec2 {
+    me.div(me.hypot())
+}
+
+@inline
+pub fn Vec2.round(me: Vec2) -> Vec2 {
+    Vec2 { x: me.x.round(), y: me.y.round() }
+}
+
+@inline
+pub fn Vec2.ceil(me: Vec2) -> Vec2 {
+    Vec2 { x: me.x.ceil(), y: me.y.ceil() }
+}
+
+@inline
+pub fn Vec2.floor(me: Vec2) -> Vec2 {
+    Vec2 { x: me.x.floor(), y: me.y.floor() }
+}
+
+@inline
+pub fn Vec2.expand(me: Vec2) -> Vec2 {
+    Vec2 { x: expand_f64(me.x), y: expand_f64(me.y) }
+}
+
+@inline
+pub fn Vec2.trunc(me: Vec2) -> Vec2 {
+    Vec2 { x: me.x.trunc(), y: me.y.trunc() }
+}
+
+@inline
+pub fn Vec2.is_finite(me: Vec2) -> bool {
+    me.x.is_finite() && me.y.is_finite()
+}
+
+@inline
+pub fn Vec2.is_nan(me: Vec2) -> bool {
+    me.x.is_nan() || me.y.is_nan()
+}
+
+@inline
+pub fn Vec2.turn_90(me: Vec2) -> Vec2 {
+    Vec2 { x: -me.y, y: me.x }
+}
+
+@inline
+pub fn Vec2.rotate_scale(me: Vec2, rhs: Vec2) -> Vec2 {
+    Vec2 {
+        x: me.x * rhs.x - me.y * rhs.y,
+        y: me.x * rhs.y + me.y * rhs.x,
+    }
+}
+
+@inline
+pub fn Vec2.get_coord(me: Vec2, axis: Axis) -> f64 {
+    match axis {
+        .Horizontal => me.x,
+        .Vertical => me.y,
+    }
+}
+
+@inline
+pub fn Vec2.set_coord(mut me: Vec2, axis: Axis, value: f64) {
+    match axis {
+        .Horizontal => me.x = value,
+        .Vertical => me.y = value,
+    }
+}
+
+// ===========================================================================
+// Size
+// ===========================================================================
+
+/// A 2D size.
+@derive(Copy, std.Eq, std.Show)
+pub struct Size {
+    pub width: f64,
+    pub height: f64,
+}
+
+pub const Size.ZERO: Size = Size { width: 0.0, height: 0.0 }
+pub const Size.INFINITY: Size = Size { width: std.f64.INFINITY, height: std.f64.INFINITY }
+
+@inline
+pub fn Size.new(width: f64, height: f64) -> Size {
+    Size { width, height }
+}
+
+@inline
+pub fn Size.max_side(me: Size) -> f64 {
+    me.width.max(me.height)
+}
+
+@inline
+pub fn Size.min_side(me: Size) -> f64 {
+    me.width.min(me.height)
+}
+
+@inline
+pub fn Size.area(me: Size) -> f64 {
+    me.width * me.height
+}
+
+@inline
+pub fn Size.is_zero_area(me: Size) -> bool {
+    me.area() == 0.0
+}
+
+@inline
+pub fn Size.min(me: Size, other: Size) -> Size {
+    Size { width: me.width.min(other.width), height: me.height.min(other.height) }
+}
+
+@inline
+pub fn Size.max(me: Size, other: Size) -> Size {
+    Size { width: me.width.max(other.width), height: me.height.max(other.height) }
+}
+
+@inline
+pub fn Size.clamp(me: Size, lo: Size, hi: Size) -> Size {
+    me.max(lo).min(hi)
+}
+
+@inline
+pub fn Size.to_vec2(me: Size) -> Vec2 {
+    Vec2 { x: me.width, y: me.height }
+}
+
+@inline
+pub fn Size.add(me: Size, other: Size) -> Size {
+    Size { width: me.width + other.width, height: me.height + other.height }
+}
+
+@inline
+pub fn Size.sub(me: Size, other: Size) -> Size {
+    Size { width: me.width - other.width, height: me.height - other.height }
+}
+
+@inline
+pub fn Size.mul(me: Size, s: f64) -> Size {
+    Size { width: me.width * s, height: me.height * s }
+}
+
+@inline
+pub fn Size.div(me: Size, s: f64) -> Size {
+    Size { width: me.width / s, height: me.height / s }
+}
+
+@inline
+pub fn Size.round(me: Size) -> Size {
+    Size { width: me.width.round(), height: me.height.round() }
+}
+
+@inline
+pub fn Size.ceil(me: Size) -> Size {
+    Size { width: me.width.ceil(), height: me.height.ceil() }
+}
+
+@inline
+pub fn Size.floor(me: Size) -> Size {
+    Size { width: me.width.floor(), height: me.height.floor() }
+}
+
+@inline
+pub fn Size.expand(me: Size) -> Size {
+    Size { width: expand_f64(me.width), height: expand_f64(me.height) }
+}
+
+@inline
+pub fn Size.trunc(me: Size) -> Size {
+    Size { width: me.width.trunc(), height: me.height.trunc() }
+}
+
+@inline
+pub fn Size.aspect_ratio_width(me: Size) -> f64 {
+    me.width / me.height
+}
+
+@inline
+pub fn Size.to_rect(me: Size) -> Rect {
+    Rect.new(0.0, 0.0, me.width, me.height)
+}
+
+@inline
+pub fn Size.to_rounded_rect(me: Size, radii: RoundedRectRadii) -> RoundedRect {
+    me.to_rect().to_rounded_rect(radii)
+}
+
+@inline
+pub fn Size.is_finite(me: Size) -> bool {
+    me.width.is_finite() && me.height.is_finite()
+}
+
+@inline
+pub fn Size.is_nan(me: Size) -> bool {
+    me.width.is_nan() || me.height.is_nan()
+}
+
+@inline
+pub fn Size.get_coord(me: Size, axis: Axis) -> f64 {
+    match axis {
+        .Horizontal => me.width,
+        .Vertical => me.height,
+    }
+}
+
+@inline
+pub fn Size.set_coord(mut me: Size, axis: Axis, value: f64) {
+    match axis {
+        .Horizontal => me.width = value,
+        .Vertical => me.height = value,
+    }
+}
+
+// ===========================================================================
+// Insets
+// ===========================================================================
+
+/// Insets from the edges of a rectangle.
+@derive(Copy, std.Eq, std.Show)
+pub struct Insets {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+pub const Insets.ZERO: Insets = Insets { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+
+@inline
+pub fn Insets.new(x0: f64, y0: f64, x1: f64, y1: f64) -> Insets {
+    Insets { x0, y0, x1, y1 }
+}
+
+@inline
+pub fn Insets.uniform(d: f64) -> Insets {
+    Insets { x0: d, y0: d, x1: d, y1: d }
+}
+
+@inline
+pub fn Insets.uniform_xy(x: f64, y: f64) -> Insets {
+    Insets { x0: x, y0: y, x1: x, y1: y }
+}
+
+@inline
+pub fn Insets.x_value(me: Insets) -> f64 {
+    me.x0 + me.x1
+}
+
+@inline
+pub fn Insets.y_value(me: Insets) -> f64 {
+    me.y0 + me.y1
+}
+
+@inline
+pub fn Insets.size(me: Insets) -> Size {
+    Size { width: me.x_value(), height: me.y_value() }
+}
+
+@inline
+pub fn Insets.are_nonnegative(me: Insets) -> bool {
+    me.x0 >= 0.0 && me.y0 >= 0.0 && me.x1 >= 0.0 && me.y1 >= 0.0
+}
+
+@inline
+pub fn Insets.nonnegative(me: Insets) -> Insets {
+    Insets {
+        x0: me.x0.max(0.0),
+        y0: me.y0.max(0.0),
+        x1: me.x1.max(0.0),
+        y1: me.y1.max(0.0),
+    }
+}
+
+@inline
+pub fn Insets.is_finite(me: Insets) -> bool {
+    me.x0.is_finite() && me.y0.is_finite() && me.x1.is_finite() && me.y1.is_finite()
+}
+
+@inline
+pub fn Insets.is_nan(me: Insets) -> bool {
+    me.x0.is_nan() || me.y0.is_nan() || me.x1.is_nan() || me.y1.is_nan()
+}
+
+@inline
+pub fn Insets.min(me: Insets, other: Insets) -> Insets {
+    Insets {
+        x0: me.x0.min(other.x0),
+        y0: me.y0.min(other.y0),
+        x1: me.x1.min(other.x1),
+        y1: me.y1.min(other.y1),
+    }
+}
+
+@inline
+pub fn Insets.max(me: Insets, other: Insets) -> Insets {
+    Insets {
+        x0: me.x0.max(other.x0),
+        y0: me.y0.max(other.y0),
+        x1: me.x1.max(other.x1),
+        y1: me.y1.max(other.y1),
+    }
+}
+
+@inline
+pub fn Insets.neg(me: Insets) -> Insets {
+    Insets { x0: -me.x0, y0: -me.y0, x1: -me.x1, y1: -me.y1 }
+}
+
+@inline
+pub fn Insets.add(me: Insets, other: Insets) -> Insets {
+    Insets {
+        x0: me.x0 + other.x0,
+        y0: me.y0 + other.y0,
+        x1: me.x1 + other.x1,
+        y1: me.y1 + other.y1,
+    }
+}
+
+@inline
+pub fn Insets.sub(me: Insets, other: Insets) -> Insets {
+    Insets {
+        x0: me.x0 - other.x0,
+        y0: me.y0 - other.y0,
+        x1: me.x1 - other.x1,
+        y1: me.y1 - other.y1,
+    }
+}
+
+@inline
+pub fn Insets.mul(me: Insets, s: f64) -> Insets {
+    Insets { x0: me.x0 * s, y0: me.y0 * s, x1: me.x1 * s, y1: me.y1 * s }
+}
+
+@inline
+pub fn Insets.div(me: Insets, s: f64) -> Insets {
+    Insets { x0: me.x0 / s, y0: me.y0 / s, x1: me.x1 / s, y1: me.y1 / s }
+}
+
+// ===========================================================================
+// Affine (2x3 Augmented Matrix)
+// ===========================================================================
+
+/// A 2D affine transformation `[a, b, c, d, e, f]` representing:
+/// `| a c e |`
+/// `| b d f |`
+/// `| 0 0 1 |`
+@derive(Copy, std.Eq, std.Show)
+pub struct Affine {
+    pub coeffs: [f64; 6],
+}
+
+pub const Affine.IDENTITY: Affine = Affine { coeffs: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }
+pub const Affine.FLIP_Y: Affine = Affine { coeffs: [1.0, 0.0, 0.0, -1.0, 0.0, 0.0] }
+pub const Affine.FLIP_X: Affine = Affine { coeffs: [-1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }
+
+@inline
+pub fn Affine.new(c: [f64; 6]) -> Affine {
+    Affine { coeffs: c }
+}
+
+@inline
+pub fn Affine.scale(s: f64) -> Affine {
+    Affine { coeffs: [s, 0.0, 0.0, s, 0.0, 0.0] }
+}
+
+@inline
+pub fn Affine.scale_non_uniform(s_x: f64, s_y: f64) -> Affine {
+    Affine { coeffs: [s_x, 0.0, 0.0, s_y, 0.0, 0.0] }
+}
+
+@inline
+pub fn Affine.scale_about(s: f64, center: Point) -> Affine {
+    let c = center.to_vec2()
+    Affine.translate(c.neg()).then_scale(s).then_translate(c)
+}
+
+@inline
+pub fn Affine.rotate(th: f64) -> Affine {
+    let (s, c) = th.sin_cos()
+    Affine { coeffs: [c, s, -s, c, 0.0, 0.0] }
+}
+
+@inline
+pub fn Affine.rotate_about(th: f64, center: Point) -> Affine {
+    let c = center.to_vec2()
+    Affine.translate(c.neg()).then_rotate(th).then_translate(c)
+}
+
+@inline
+pub fn Affine.translate(p: Vec2) -> Affine {
+    Affine { coeffs: [1.0, 0.0, 0.0, 1.0, p.x, p.y] }
+}
+
+@inline
+pub fn Affine.skew(skew_x: f64, skew_y: f64) -> Affine {
+    Affine { coeffs: [1.0, skew_y, skew_x, 1.0, 0.0, 0.0] }
+}
+
+@inline
+pub fn Affine.reflect(point: Point, direction: Vec2) -> Affine {
+    let n = Vec2.new(direction.y, -direction.x).normalize()
+    let x2 = n.x * n.x
+    let xy = n.x * n.y
+    let y2 = n.y * n.y
+    let aff = Affine.new([
+        1.0 - 2.0 * x2,
+        -2.0 * xy,
+        -2.0 * xy,
+        1.0 - 2.0 * y2,
+        point.x,
+        point.y,
+    ])
+    aff.pre_translate(point.to_vec2().neg())
+}
+
+@inline
+pub fn Affine.mul(me: Affine, other: Affine) -> Affine {
+    let a = me.coeffs
+    let b = other.coeffs
+    Affine {
+        coeffs: [
+            a[0u64] * b[0u64] + a[2u64] * b[1u64],
+            a[1u64] * b[0u64] + a[3u64] * b[1u64],
+            a[0u64] * b[2u64] + a[2u64] * b[3u64],
+            a[1u64] * b[2u64] + a[3u64] * b[3u64],
+            a[0u64] * b[4u64] + a[2u64] * b[5u64] + a[4u64],
+            a[1u64] * b[4u64] + a[3u64] * b[5u64] + a[5u64],
+        ],
+    }
+}
+
+@inline
+pub fn Affine.scale_coeffs(me: Affine, s: f64) -> Affine {
+    let c = me.coeffs
+    Affine {
+        coeffs: [
+            s * c[0u64],
+            s * c[1u64],
+            s * c[2u64],
+            s * c[3u64],
+            s * c[4u64],
+            s * c[5u64],
+        ],
+    }
+}
+
+@inline
+pub fn Affine.transform_point(me: Affine, pt: Point) -> Point {
+    let c = me.coeffs
+    Point {
+        x: c[0u64] * pt.x + c[2u64] * pt.y + c[4u64],
+        y: c[1u64] * pt.x + c[3u64] * pt.y + c[5u64],
+    }
+}
+
+@inline
+pub fn Affine.pre_rotate(me: Affine, th: f64) -> Affine {
+    me.mul(Affine.rotate(th))
+}
+
+@inline
+pub fn Affine.pre_rotate_about(me: Affine, th: f64, center: Point) -> Affine {
+    me.mul(Affine.rotate_about(th, center))
+}
+
+@inline
+pub fn Affine.pre_scale(me: Affine, s: f64) -> Affine {
+    me.mul(Affine.scale(s))
+}
+
+@inline
+pub fn Affine.pre_scale_non_uniform(me: Affine, s_x: f64, s_y: f64) -> Affine {
+    me.mul(Affine.scale_non_uniform(s_x, s_y))
+}
+
+@inline
+pub fn Affine.pre_translate(me: Affine, trans: Vec2) -> Affine {
+    me.mul(Affine.translate(trans))
+}
+
+@inline
+pub fn Affine.pre_skew(me: Affine, skew_x: f64, skew_y: f64) -> Affine {
+    me.mul(Affine.skew(skew_x, skew_y))
+}
+
+@inline
+pub fn Affine.pre_reflect(me: Affine, point: Point, direction: Vec2) -> Affine {
+    me.mul(Affine.reflect(point, direction))
+}
+
+@inline
+pub fn Affine.then_rotate(me: Affine, th: f64) -> Affine {
+    Affine.rotate(th).mul(me)
+}
+
+@inline
+pub fn Affine.then_rotate_about(me: Affine, th: f64, center: Point) -> Affine {
+    Affine.rotate_about(th, center).mul(me)
+}
+
+@inline
+pub fn Affine.then_scale(me: Affine, s: f64) -> Affine {
+    Affine.scale(s).mul(me)
+}
+
+@inline
+pub fn Affine.then_scale_non_uniform(me: Affine, s_x: f64, s_y: f64) -> Affine {
+    Affine.scale_non_uniform(s_x, s_y).mul(me)
+}
+
+@inline
+pub fn Affine.then_scale_about(me: Affine, s: f64, center: Point) -> Affine {
+    Affine.scale_about(s, center).mul(me)
+}
+
+@inline
+pub fn Affine.then_skew(me: Affine, skew_x: f64, skew_y: f64) -> Affine {
+    Affine.skew(skew_x, skew_y).mul(me)
+}
+
+@inline
+pub fn Affine.then_reflect(me: Affine, point: Point, direction: Vec2) -> Affine {
+    Affine.reflect(point, direction).mul(me)
+}
+
+@inline
+pub fn Affine.then_translate(me: Affine, trans: Vec2) -> Affine {
+    let c = me.coeffs
+    Affine {
+        coeffs: [c[0u64], c[1u64], c[2u64], c[3u64], c[4u64] + trans.x, c[5u64] + trans.y],
+    }
+}
+
+@inline
+pub fn Affine.map_unit_square(rect: Rect) -> Affine {
+    Affine { coeffs: [rect.width(), 0.0, 0.0, rect.height(), rect.x0, rect.y0] }
+}
+
+@inline
+pub fn Affine.as_coeffs(me: Affine) -> [f64; 6] {
+    me.coeffs
+}
+
+@inline
+pub fn Affine.determinant(me: Affine) -> f64 {
+    me.coeffs[0u64] * me.coeffs[3u64] - me.coeffs[1u64] * me.coeffs[2u64]
+}
+
+@inline
+pub fn Affine.frobenius_norm_squared(me: Affine) -> f64 {
+    let a = me.coeffs[0u64]
+    let b = me.coeffs[1u64]
+    let c = me.coeffs[2u64]
+    let d = me.coeffs[3u64]
+    a * a + b * b + c * c + d * d
+}
+
+@inline
+pub fn Affine.nuclear_norm_squared(me: Affine) -> f64 {
+    me.frobenius_norm_squared() + 2.0 * me.determinant().abs()
+}
+
+@inline
+pub fn Affine.spectral_norm(me: Affine) -> f64 {
+    me.svd_singular_values().x
+}
+
+@inline
+pub fn Affine.inverse(me: Affine) -> Affine {
+    let c = me.coeffs
+    let inv_det = 1.0 / me.determinant()
+    Affine {
+        coeffs: [
+            inv_det * c[3u64],
+            -inv_det * c[1u64],
+            -inv_det * c[2u64],
+            inv_det * c[0u64],
+            inv_det * (c[2u64] * c[5u64] - c[3u64] * c[4u64]),
+            inv_det * (c[1u64] * c[4u64] - c[0u64] * c[5u64]),
+        ],
+    }
+}
+
+pub fn Affine.transform_rect_bbox(me: Affine, rect: Rect) -> Rect {
+    let p00 = me.transform_point(Point.new(rect.x0, rect.y0))
+    let p01 = me.transform_point(Point.new(rect.x0, rect.y1))
+    let p10 = me.transform_point(Point.new(rect.x1, rect.y0))
+    let p11 = me.transform_point(Point.new(rect.x1, rect.y1))
+    Rect.from_points(p00, p01).union(Rect.from_points(p10, p11))
+}
+
+@inline
+pub fn Affine.is_finite(me: Affine) -> bool {
+    let c = me.coeffs
+    c[0u64].is_finite()
+        && c[1u64].is_finite()
+        && c[2u64].is_finite()
+        && c[3u64].is_finite()
+        && c[4u64].is_finite()
+        && c[5u64].is_finite()
+}
+
+@inline
+pub fn Affine.is_nan(me: Affine) -> bool {
+    let c = me.coeffs
+    c[0u64].is_nan()
+        || c[1u64].is_nan()
+        || c[2u64].is_nan()
+        || c[3u64].is_nan()
+        || c[4u64].is_nan()
+        || c[5u64].is_nan()
+}
+
+@inline
+pub fn Affine.svd_singular_values(me: Affine) -> Vec2 {
+    let a = me.coeffs[0u64]
+    let b = me.coeffs[1u64]
+    let c = me.coeffs[2u64]
+    let d = me.coeffs[3u64]
+    let apd = a + d
+    let bmc = b - c
+    let amd = a - d
+    let bpc = b + c
+    let s1 = (apd * apd + bmc * bmc).sqrt()
+    let s2 = (amd * amd + bpc * bpc).sqrt()
+    Vec2 { x: 0.5 * (s1 + s2), y: 0.5 * (s1 - s2).abs() }
+}
+
+@inline
+pub fn Affine.svd_post_scale_rotation(me: Affine) -> f64 {
+    let a = me.coeffs[0u64]
+    let b = me.coeffs[1u64]
+    let c = me.coeffs[2u64]
+    let d = me.coeffs[3u64]
+    0.5 * (2.0 * (a * b + c * d)).atan2(a * a - b * b + c * c - d * d)
+}
+
+@inline
+pub fn Affine.translation(me: Affine) -> Vec2 {
+    Vec2 { x: me.coeffs[4u64], y: me.coeffs[5u64] }
+}
+
+@inline
+pub fn Affine.with_translation(me: Affine, trans: Vec2) -> Affine {
+    let c = me.coeffs
+    Affine { coeffs: [c[0u64], c[1u64], c[2u64], c[3u64], trans.x, trans.y] }
+}
+
+// ===========================================================================
+// TranslateScale
+// ===========================================================================
+
+/// A uniform scaling followed by a translation.
+@derive(Copy, std.Eq, std.Show)
+pub struct TranslateScale {
+    pub translation: Vec2,
+    pub scale: f64,
+}
+
+pub const TranslateScale.IDENTITY: TranslateScale = TranslateScale {
+    translation: Vec2.ZERO,
+    scale: 1.0,
+}
+
+@inline
+pub fn TranslateScale.new(translation: Vec2, scale: f64) -> TranslateScale {
+    TranslateScale { translation, scale }
+}
+
+@inline
+pub fn TranslateScale.from_scale(s: f64) -> TranslateScale {
+    TranslateScale { translation: Vec2.ZERO, scale: s }
+}
+
+@inline
+pub fn TranslateScale.translate(translation: Vec2) -> TranslateScale {
+    TranslateScale { translation, scale: 1.0 }
+}
+
+@inline
+pub fn TranslateScale.from_scale_about(scale: f64, focus: Point) -> TranslateScale {
+    let f = focus.to_vec2()
+    TranslateScale { translation: f.sub(f.mul(scale)), scale }
+}
+
+@inline
+pub fn TranslateScale.inverse(me: TranslateScale) -> TranslateScale {
+    let scale_recip = 1.0 / me.scale
+    TranslateScale {
+        translation: me.translation.mul(-scale_recip),
+        scale: scale_recip,
+    }
+}
+
+@inline
+pub fn TranslateScale.to_affine(me: TranslateScale) -> Affine {
+    Affine.new([me.scale, 0.0, 0.0, me.scale, me.translation.x, me.translation.y])
+}
+
+@inline
+pub fn TranslateScale.transform_point(me: TranslateScale, pt: Point) -> Point {
+    pt.to_vec2().mul(me.scale).to_point().add_vec(me.translation)
+}
+
+@inline
+pub fn TranslateScale.mul(me: TranslateScale, other: TranslateScale) -> TranslateScale {
+    TranslateScale {
+        translation: me.translation.add(other.translation.mul(me.scale)),
+        scale: me.scale * other.scale,
+    }
+}
+
+@inline
+pub fn TranslateScale.is_finite(me: TranslateScale) -> bool {
+    me.translation.is_finite() && me.scale.is_finite()
+}
+
+@inline
+pub fn TranslateScale.is_nan(me: TranslateScale) -> bool {
+    me.translation.is_nan() || me.scale.is_nan()
+}

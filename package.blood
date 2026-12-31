@@ -1,0 +1,19 @@
+/// Pure Blood 2D computational curves and Bézier geometry library with full semantic parity
+/// against Rust's `kurbo 0.13.2` (Linebender).
+/// Includes 2D primitives (`Point`, `Vec2`, `Size`, `Insets`, `Axis`, `Affine`, `TranslateScale`),
+/// shapes (`Rect`, `RoundedRect`, `RoundedRectRadii`, `Circle`, `CircleSegment`, `Ellipse`,
+/// `Triangle`, `Line`), quadratic and cubic Bézier calculus (`QuadBez`, `QuadSpline`, `CubicBez`,
+/// de Casteljau subdivision, Gauss-Legendre 8/16/24-point adaptive arc length, ITP `inv_arclen`,
+/// exact Green's theorem signed area, analytical extrema, inflection points, tight bounding box,
+/// nearest-point projection, line intersection, cubic-to-quadratic conversion, parabolic flattening),
+/// elliptical `Arc` / `SvgArc` endpoint-to-center conversion, `BezPath` (`area`, `perimeter`,
+/// `winding`, `contains`, `bounding_box`, `control_box`, `reverse_subpaths`, `flatten`), and
+/// SVG 1.1/2.0 path `d="..."` parsing and serialization.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies (`std` only),
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "kurbo"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

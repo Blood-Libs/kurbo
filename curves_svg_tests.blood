@@ -1,0 +1,632 @@
+/// Unit tests for `QuadBez`, `QuadSpline`, `CubicBez`, `Arc`, `SvgArc`, `BezPath`,
+/// `PathSeg`, flattening, subpath reversal, and SVG `d="..."` parsing/serialization
+/// ported from `kurbo 0.13.2`.
+namespace kurbo
+
+priv fn near_f64(a: f64, b: f64, eps: f64) -> bool {
+    (a - b).abs() < eps
+}
+
+priv fn near_pt(a: Point, b: Point, eps: f64) -> bool {
+    b.sub(a).hypot() < eps
+}
+
+// ===========================================================================
+// QuadBez & QuadSpline Tests
+// ===========================================================================
+
+test "quadbez_deriv_arclen_subsegment_raise_area" {
+    let q = QuadBez.new(Point.new(0.0, 0.0), Point.new(0.0, 0.5), Point.new(1.0, 1.0))
+    let deriv = q.deriv()
+    let i: u64 = 0u64
+    while i <= 10u64 {
+        let t = i.to_f64() / 10.0
+        let delta = 1e-6
+        let d_approx = q.eval(t + delta).sub(q.eval(t)).mul(1.0 / delta)
+        let d = deriv.eval(t).to_vec2()
+        assert d.sub(d_approx).hypot() < delta * 2.0
+        i += 1u64
+    }
+
+    let true_arclen = 0.5 * 5.0f64.sqrt() + 0.25 * (2.0 + 5.0f64.sqrt()).ln()
+    assert near_f64(q.arclen(1e-11), true_arclen, 1e-11)
+
+    // Pathological nearly-kinked quad
+    let qp = QuadBez.new(Point.new(-1.0, 0.0), Point.new(1.03, 0.0), Point.new(1.0, 0.0))
+    assert near_f64(qp.arclen(1e-11), 2.0008737864167325, 1e-11)
+
+    // Regression #477: scale-invariant linearity test
+    let q477 = QuadBez.new(Point.new(2685.0, -1251.0), Point.new(2253.0, -1303.0), Point.new(2253.0, -1303.0))
+    assert q477.arclen(DEFAULT_ACCURACY).is_finite()
+
+    // Subsegment & raise
+    let q2 = QuadBez.new(Point.new(3.1, 4.1), Point.new(5.9, 2.6), Point.new(5.3, 5.8))
+    let qs = q2.subsegment(RangeF64.new(0.1, 0.8))
+    let c2 = q2.raise()
+    let j: u64 = 0u64
+    while j <= 10u64 {
+        let t = j.to_f64() / 10.0
+        assert near_pt(q2.eval(0.1 + t * 0.7), qs.eval(t), 1e-12)
+        assert near_pt(q2.eval(t), c2.eval(t), 1e-12)
+        assert near_pt(q2.deriv().eval(t), c2.deriv().eval(t), 1e-12)
+        j += 1u64
+    }
+
+    // Signed area (y = 1 - x^2)
+    let qa = QuadBez.new(Point.new(1.0, 0.0), Point.new(0.5, 1.0), Point.new(0.0, 1.0))
+    assert near_f64(qa.signed_area(), 2.0 / 3.0, 1e-12)
+    assert near_f64(qa.transform(Affine.rotate(0.5)).signed_area(), 2.0 / 3.0, 1e-12)
+    assert near_f64(qa.transform(Affine.translate(Vec2.new(0.0, 1.0))).signed_area(), 3.5 / 3.0, 1e-12)
+}
+
+test "quadbez_nearest_and_extrema" {
+    let q = QuadBez.new(Point.new(-1.0, 1.0), Point.new(0.0, -1.0), Point.new(1.0, 1.0))
+    assert near_f64(q.nearest(Point.new(0.0, 0.0), 1e-3).t, 0.5, 1e-6)
+    assert near_f64(q.nearest(Point.new(0.0, 0.1), 1e-3).t, 0.5, 1e-6)
+    assert near_f64(q.nearest(Point.new(0.5, 0.25), 1e-3).t, 0.75, 1e-6)
+    assert near_f64(q.nearest(Point.new(1.1, 1.1), 1e-3).t, 1.0, 1e-6)
+    assert near_f64(q.nearest(Point.new(-1.1, 1.1), 1e-3).t, 0.0, 1e-6)
+    let a = Affine.rotate(0.5)
+    assert near_f64(q.transform(a).nearest(a.transform_point(Point.new(0.5, 0.25)), 1e-3).t, 0.75, 1e-6)
+
+    // Degenerate low-order cubic term == 0
+    let q_low = QuadBez.new(Point.new(-1.0, 0.0), Point.new(0.0, 0.0), Point.new(1.0, 0.0))
+    assert near_f64(q_low.nearest(Point.new(0.0, 0.0), 1e-3).t, 0.5, 1e-6)
+    assert near_f64(q_low.nearest(Point.new(0.0, 1.0), 1e-3).t, 0.5, 1e-6)
+
+    // Extreme point (no panic/trap)
+    let q_ext = QuadBez.new(
+        Point.new(-1.0394736842105263, 0.0),
+        Point.new(0.8210526315789474, -1.511111111111111),
+        Point.new(0.0, 1.9333333333333333),
+    )
+    let _ = q_ext.nearest(Point.new(-1.7976931348623157e308, 0.8571428571428571), 1e-6)
+
+    // Extrema
+    let ex1 = q.extrema()
+    assert ex1.len == 1u64
+    assert near_f64(ex1.items[0u64], 0.5, 1e-6)
+    let q_ex2 = QuadBez.new(Point.new(0.0, 0.5), Point.new(1.0, 1.0), Point.new(0.5, 0.0))
+    let ex2 = q_ex2.extrema()
+    assert ex2.len == 2u64
+    assert near_f64(ex2.items[0u64], 1.0 / 3.0, 1e-6)
+    assert near_f64(ex2.items[1u64], 2.0 / 3.0, 1e-6)
+}
+
+test "quadspline_basics" {
+    assert QuadSpline.new(Vec.new<Point>()).to_quads().len() == 0u64
+    let pts3 = Vec.new<Point>()
+    let p0 = Point.new(1.0, 1.0)
+    let p1 = Point.new(3.0, 3.0)
+    let p2 = Point.new(5.0, 5.0)
+    let p3 = Point.new(8.0, 8.0)
+    pts3.push(p0)
+    pts3.push(p1)
+    pts3.push(p2)
+    let qs3 = QuadSpline.new(move pts3).to_quads()
+    assert qs3.len() == 1u64
+    assert qs3[0u64] == QuadBez.new(p0, p1, p2)
+
+    let pts4 = Vec.new<Point>()
+    pts4.push(p0)
+    pts4.push(p1)
+    pts4.push(p2)
+    pts4.push(p3)
+    let qs4 = QuadSpline.new(move pts4).to_quads()
+    assert qs4.len() == 2u64
+    assert qs4[0u64] == QuadBez.new(p0, p1, p1.midpoint(p2))
+    assert qs4[1u64] == QuadBez.new(p1.midpoint(p2), p2, p3)
+}
+
+// ===========================================================================
+// CubicBez Tests
+// ===========================================================================
+
+test "cubicbez_deriv_arclen_inv_arclen" {
+    let c = CubicBez.new(
+        Point.new(0.0, 0.0),
+        Point.new(1.0 / 3.0, 0.0),
+        Point.new(2.0 / 3.0, 1.0 / 3.0),
+        Point.new(1.0, 1.0),
+    )
+    let deriv = c.deriv()
+    let i: u64 = 0u64
+    while i <= 10u64 {
+        let t = i.to_f64() / 10.0
+        let delta = 1e-6
+        let d_approx = c.eval(t + delta).sub(c.eval(t)).mul(1.0 / delta)
+        assert deriv.eval(t).to_vec2().sub(d_approx).hypot() < delta * 2.0
+        i += 1u64
+    }
+
+    let true_arclen = 0.5 * 5.0f64.sqrt() + 0.25 * (2.0 + 5.0f64.sqrt()).ln()
+    let acc: f64 = 1.0
+    let k: u64 = 0u64
+    while k < 12u64 {
+        assert near_f64(c.arclen(acc), true_arclen, acc)
+        acc *= 0.1
+        k += 1u64
+    }
+
+    // inv_arclen on large curve (regression #602)
+    let cl = CubicBez.new(
+        Point.new(0.0, 0.0),
+        Point.new(5e9, 0.0),
+        Point.new(5e9, 1e9),
+        Point.new(1e10, 1e9),
+    )
+    let total = cl.arclen(1e-9)
+    let fracs: [f64; 6] = [0.01, 0.171, 0.3137, 0.5, 0.79, 0.99]
+    let fi: u64 = 0u64
+    while fi < 6u64 {
+        let target = total * fracs[fi]
+        let t = cl.inv_arclen(target, 1e-9)
+        assert t > 0.0 && t < 1.0
+        let err = (cl.subsegment(RangeF64.new(0.0, t)).arclen(1e-9) - target).abs()
+        assert err < 1e-9 * total
+        fi += 1u64
+    }
+}
+
+test "cubicbez_signed_area_nearest_extrema_inflections" {
+    // y = 1 - x^3
+    let ca = CubicBez.new(
+        Point.new(1.0, 0.0),
+        Point.new(2.0 / 3.0, 1.0),
+        Point.new(1.0 / 3.0, 1.0),
+        Point.new(0.0, 1.0),
+    )
+    assert near_f64(ca.signed_area(), 0.75, 1e-12)
+    assert near_f64(ca.transform(Affine.rotate(0.5)).signed_area(), 0.75, 1e-12)
+    assert near_f64(ca.transform(Affine.translate(Vec2.new(0.0, 1.0))).signed_area(), 1.25, 1e-12)
+
+    // Nearest on y = x^3
+    let cn = CubicBez.new(
+        Point.new(0.0, 0.0),
+        Point.new(1.0 / 3.0, 0.0),
+        Point.new(2.0 / 3.0, 0.0),
+        Point.new(1.0, 1.0),
+    )
+    let step: u64 = 1u64
+    while step <= 10u64 {
+        let x = step.to_f64() * 0.1
+        let y = x * x * x
+        assert near_f64(cn.nearest(Point.new(x, y), 1e-6).t, x, 1e-6)
+        step += 1u64
+    }
+    assert near_f64(cn.nearest(Point.new(1.1, 1.1), 1e-6).t, 1.0, 1e-6)
+    assert near_f64(cn.nearest(Point.new(-0.1, 0.0), 1e-6).t, 0.0, 1e-6)
+    let rot = Affine.rotate(0.5)
+    assert near_f64(cn.transform(rot).nearest(rot.transform_point(Point.new(0.1, 0.001)), 1e-6).t, 0.1, 1e-6)
+
+    // Regression #446 degenerate endpoint cubic
+    let c446 = CubicBez.new(
+        Point.new(461.0, 123.0),
+        Point.new(460.99999999999994, 123.00000000000004),
+        Point.new(111.0, 319.0),
+        Point.new(111.0, 319.0),
+    )
+    let p446 = Point.new(282.0379003395483, 223.21877580985594)
+    let eps446 = 0.0005
+    let n446 = c446.nearest(p446, eps446)
+    let q446 = c446.eval(n446.t)
+    let r446 = c446.eval(0.5075474297354187)
+    assert q446.sub(p446).hypot() <= r446.sub(p446).hypot() + eps446
+
+    // Extrema
+    let ce1 = CubicBez.new(Point.new(0.0, 0.0), Point.new(0.0, 1.0), Point.new(1.0, 1.0), Point.new(1.0, 0.0))
+    let ex1 = ce1.extrema()
+    assert ex1.len == 1u64
+    assert near_f64(ex1.items[0u64], 0.5, 1e-6)
+
+    let ce4 = CubicBez.new(Point.new(0.4, 0.5), Point.new(0.0, 1.0), Point.new(1.0, 0.0), Point.new(0.5, 0.4))
+    assert ce4.extrema().len == 4u64
+
+    // Inflections
+    let ci2 = CubicBez.new(Point.new(0.0, 0.0), Point.new(0.8, 1.0), Point.new(0.2, 1.0), Point.new(1.0, 0.0))
+    let inf2 = ci2.inflections()
+    assert inf2.len == 2u64
+    assert near_f64(inf2.items[0u64], 0.311018, 1e-6)
+    assert near_f64(inf2.items[1u64], 0.688982, 1e-6)
+
+    let ci1 = CubicBez.new(Point.new(0.0, 0.0), Point.new(1.0, 1.0), Point.new(2.0, -1.0), Point.new(3.0, 0.0))
+    let inf1 = ci1.inflections()
+    assert inf1.len == 1u64
+    assert near_f64(inf1.items[0u64], 0.5, 1e-6)
+
+    let ci0 = CubicBez.new(Point.new(0.0, 0.0), Point.new(1.0, 1.0), Point.new(2.0, 1.0), Point.new(3.0, 0.0))
+    assert ci0.inflections().len == 0u64
+}
+
+test "cubicbez_to_quads_and_cu2qu_splines" {
+    // Collinear cubic -> 1 quad
+    let col = CubicBez.new(Point.new(0.0, 9.0), Point.new(6.0, 6.0), Point.new(12.0, 3.0), Point.new(18.0, 0.0))
+    assert col.to_quads_vec(1e-6).len() == 1u64
+
+    // y = x^3 accuracy bound across 10 orders of magnitude
+    let c = CubicBez.new(
+        Point.new(0.0, 0.0),
+        Point.new(1.0 / 3.0, 0.0),
+        Point.new(2.0 / 3.0, 0.0),
+        Point.new(1.0, 1.0),
+    )
+    let acc: f64 = 1.0
+    let k: u64 = 0u64
+    while k < 8u64 {
+        c.to_quads(acc) { t0, t1, q =>
+            assert near_pt(q.start(), c.eval(t0), 1e-12)
+            assert near_pt(q.end(), c.eval(t1), 1e-12)
+            let j: u64 = 0u64
+            while j <= 4u64 {
+                let p = q.eval(j.to_f64() * 0.25)
+                assert (p.y - p.x * p.x * p.x).abs() < acc
+                j += 1u64
+            }
+        }
+        acc *= 0.1
+        k += 1u64
+    }
+
+    // cu2qu approx_spline parity (issue #272 + fontmake #217)
+    let c272 = CubicBez.new(
+        Point.new(408.0, 321.0),
+        Point.new(408.0, 452.0),
+        Point.new(342.0, 560.0),
+        Point.new(260.0, 560.0),
+    )
+    let .Some(sp272) = c272.approx_spline(1.0) else { assert false }
+    assert sp272.points().len() == 5u64
+    assert near_pt(sp272.points()[1u64], Point.new(408.0, 386.5), 1e-12)
+    assert near_pt(sp272.points()[3u64], Point.new(301.0, 560.0), 1e-12)
+
+    let c217 = CubicBez.new(
+        Point.new(796.0, 319.0),
+        Point.new(727.0, 314.0),
+        Point.new(242.0, 303.0),
+        Point.new(106.0, 303.0),
+    )
+    let .Some(sp217_1) = c217.approx_spline(1.0) else { assert false }
+    assert sp217_1.points().len() == 8u64
+    let .Some(sp217_2) = cubics_to_quadratic_splines([c217], 0.001) else { assert false }
+    assert sp217_2[0u64].points().len() == 63u64
+
+    // NaN rejected
+    let cnan = CubicBez.new(Point.new(0.0, 0.0), Point.new(std.f64.NAN, 0.0), Point.new(1.0, 1.0), Point.new(2.0, 2.0))
+    assert cnan.approx_spline(1.0).is_none()
+}
+
+// ===========================================================================
+// Arc & SvgArc Tests
+// ===========================================================================
+
+test "arc_eval_subsegment_reversed_and_svg_arc" {
+    let a = Arc.new(Point.ZERO, Vec2.new(1.0, 0.0), 0.0, std.f64.PI, 0.0)
+    let rev = a.reversed()
+    assert rev.sweep_angle == -a.sweep_angle
+    assert rev.reversed() == a
+
+    let a2 = Arc.new(
+        Point.new(1.0, -4.0),
+        Vec2.new(3.0, 2.0),
+        -std.f64.PI * 0.25,
+        std.f64.PI,
+        std.f64.PI / 6.0,
+    )
+    let sub = a2.subsegment(RangeF64.new(0.2, 0.7))
+    let ts: [f64; 4] = [0.0, 0.25, 0.5, 1.0]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let t = ts[i]
+        assert near_pt(sub.eval(t), a2.eval(0.2 + 0.5 * t), 1e-12)
+        i += 1u64
+    }
+
+    // SvgArc -> Arc endpoints match from/to
+    let sa = SvgArc {
+        from: Point.new(10.0, 20.0),
+        to: Point.new(50.0, 40.0),
+        radii: Vec2.new(15.0, 10.0),
+        x_rotation: to_radians(30.0),
+        large_arc: true,
+        sweep: false,
+    }
+    let .Some(arc) = Arc.from_svg_arc(sa) else { assert false }
+    assert near_pt(arc.start(), sa.from, 1e-9)
+    assert near_pt(arc.end(), sa.to, 1e-9)
+
+    // Degenerate SvgArc returns None
+    let deg = SvgArc {
+        from: Point.new(5.0, 5.0),
+        to: Point.new(5.0, 5.0),
+        radii: Vec2.new(10.0, 10.0),
+        x_rotation: 0.0,
+        large_arc: false,
+        sweep: true,
+    }
+    assert Arc.from_svg_arc(deg).is_none()
+}
+
+// ===========================================================================
+// BezPath, PathSeg, Flattening & SVG Tests
+// ===========================================================================
+
+test "bezpath_intersections_winding_get_seg_and_control_box" {
+    let h_line = Line.new(Point.new(0.0, 0.0), Point.new(100.0, 0.0))
+    let v_line = Line.new(Point.new(10.0, -10.0), Point.new(10.0, 10.0))
+    let hi = PathSeg.Line(h_line).intersect_line(v_line)
+    assert hi.len == 1u64
+    assert near_f64(hi.items[0u64].segment_t, 0.1, 1e-8)
+    assert near_f64(hi.items[0u64].line_t, 0.5, 1e-8)
+
+    let q = QuadBez.new(Point.new(0.0, -10.0), Point.new(10.0, 20.0), Point.new(20.0, -10.0))
+    let qi = PathSeg.Quad(q).intersect_line(v_line)
+    assert qi.len == 1u64
+    assert near_f64(qi.items[0u64].segment_t, 0.5, 1e-8)
+    assert near_f64(qi.items[0u64].line_t, 0.75, 1e-8)
+    assert PathSeg.Quad(q).intersect_line(h_line).len == 2u64
+
+    let c = CubicBez.new(Point.new(0.0, -10.0), Point.new(10.0, 20.0), Point.new(20.0, -20.0), Point.new(30.0, 10.0))
+    let ci = PathSeg.Cubic(c).intersect_line(v_line)
+    assert ci.len == 1u64
+    assert near_f64(ci.items[0u64].segment_t, 1.0 / 3.0, 1e-8)
+    assert near_f64(ci.items[0u64].line_t, 16.0 / 27.0, 1e-8)
+    assert PathSeg.Cubic(c).intersect_line(h_line).len == 3u64
+
+    // Triangle winding / contains
+    let tri = BezPath.new()
+    tri.move_to(Point.new(0.0, 0.0))
+    tri.line_to(Point.new(1.0, 1.0))
+    tri.line_to(Point.new(2.0, 0.0))
+    tri.close_path()
+    assert tri.winding(Point.new(1.0, 0.5)) == -1i32
+    assert tri.contains(Point.new(1.0, 0.5))
+
+    // Regression #531: winding at exact segment endpoint y
+    let bez531 = BezPath.new()
+    bez531.move_to(Point.new(200.0, 410.0))
+    bez531.curve_to(Point.new(139.0, 410.0), Point.new(90.0, 360.8772277832031), Point.new(90.0, 300.0))
+    bez531.curve_to(Point.new(90.0, 239.0), Point.new(139.0, 190.0), Point.new(200.0, 190.0))
+    bez531.curve_to(Point.new(150.0, 210.0), Point.new(110.0, 250.0), Point.new(110.0, 300.0))
+    bez531.curve_to(Point.new(110.0, 349.0), Point.new(150.0, 390.0), Point.new(200.0, 390.0))
+    bez531.close_path()
+    assert bez531.contains(Point.new(100.0, 300.1))
+    assert bez531.contains(Point.new(100.0, 299.9))
+    assert bez531.contains(Point.new(100.0, 300.0))
+
+    // get_seg matches segments()
+    let cp = Circle.new(Point.new(10.0, 10.0), 2.0).to_path(DEFAULT_ACCURACY)
+    let segs = cp.segments()
+    let i: u64 = 0u64
+    while i < segs.len() {
+        let .Some(g) = cp.get_seg(i + 1u64) else { assert false }
+        assert g == segs[i]
+        i += 1u64
+    }
+
+    // control_box vs tight bounding_box
+    let pin = BezPath.from_svg("M200,300 C50,50 350,50 200,300")?
+    assert pin.control_box() == Rect.new(50.0, 50.0, 350.0, 300.0)
+    assert pin.control_box().area() > pin.bounding_box().area()
+}
+
+test "bezpath_reverse_subpaths_and_current_position" {
+    let p1 = BezPath.from_svg("M10,10 Q40,40 60,10 L100,10 C125,10 150,50 125,60")?
+    assert p1.reverse_subpaths().to_svg() == "M125,60 C150,50 125,10 100,10 L60,10 Q40,40 10,10"
+
+    let p2 = BezPath.from_svg("M100,100 L150,200 L50,200 Z")?
+    assert p2.reverse_subpaths().to_svg() == "M50,200 L150,200 L100,100 Z"
+
+    let p3 = BezPath.from_svg(
+        "M125,100 Q200,150 175,300 C150,150 50,150 25,300 Q0,150 75,100 L100,50 Z"
+    )?
+    assert p3.reverse_subpaths().to_svg()
+        == "M100,50 L75,100 Q0,150 25,300 C50,150 150,150 175,300 Q200,150 125,100 Z"
+
+    let p4 = BezPath.from_svg(
+        "M10,10 Q40,40 60,10 L100,10 C125,10 150,50 125,60 M100,100 L150,200 L50,200 Z M125,100 Q200,150 175,300 C150,150 50,150 25,300 Q0,150 75,100 L100,50 Z"
+    )?
+    assert p4.reverse_subpaths().to_svg()
+        == "M125,60 C150,50 125,10 100,10 L60,10 Q40,40 10,10 M50,200 L150,200 L100,100 Z M100,50 L75,100 Q0,150 25,300 C50,150 150,150 175,300 Q200,150 125,100 Z"
+
+    // current_position
+    let cp = BezPath.new()
+    assert cp.current_position().is_none()
+    cp.move_to(Point.new(0.0, 0.0))
+    assert cp.current_position() == .Some(Point.new(0.0, 0.0))
+    cp.line_to(Point.new(10.0, 10.0))
+    assert cp.current_position() == .Some(Point.new(10.0, 10.0))
+    cp.close_path()
+    assert cp.current_position() == .Some(Point.new(0.0, 0.0))
+    cp.close_path()
+    assert cp.current_position().is_none()
+}
+
+test "svg_parse_and_serialize_all_commands" {
+    let p1 = BezPath.from_svg("m10 10 100 0 0 100 -100 0z")?
+    assert p1.segment_count() == 4u64
+    assert near_f64(p1.area(), 10000.0, 1e-9)
+
+    // Compact arc flags without spaces (01.5-.5)
+    let p2 = BezPath.from_svg("M3.5 8a.5.5 0 01.5-.5h8a.5.5 0 010 1H4a.5.5 0 01-.5-.5z")?
+    assert p2.segment_count() == 6u64
+
+    let p3 = BezPath.from_svg("M 100 100 A 25 25 0 1 0 -25 25 z")?
+    assert p3.segment_count() == 3u64
+
+    // Regression #51 arc pie
+    let pie = BezPath.from_svg("M 100 100 h 25 a 25 25 0 1 0 -25 25 z")?
+    assert pie.area().round() == -1473.0
+    assert pie.perimeter(1e-6).round() == 168.0
+
+    // Scientific notation
+    let sci = BezPath.from_svg("M 0 0 L 1e-123 -4E+5")?
+    assert sci.elements().len() == 2u64
+    assert sci.elements()[1u64] == .LineTo(Point.new(1e-123, -4e5))
+
+    // Smooth cubic S/s and smooth quad T/t and V/v
+    let smooth = BezPath.from_svg("M 0 0 C 10 20 30 20 40 0 S 70 -20 80 0 Q 90 15 100 0 T 120 0 V 25 v -10 Z")?
+    assert smooth.segment_count() == 7u64
+    assert smooth.is_finite()
+
+    // Serializer tests from svg.rs
+    let s1 = BezPath.from_path_segments([
+        PathSeg.Cubic(CubicBez.new(
+            Point.new(10.0, 10.0),
+            Point.new(20.0, 20.0),
+            Point.new(30.0, 30.0),
+            Point.new(40.0, 40.0),
+        )),
+    ])
+    assert s1.to_svg() == "M10,10 C20,20 30,30 40,40"
+
+    let s2 = BezPath.from_path_segments([
+        PathSeg.Cubic(CubicBez.new(
+            Point.new(10.0, 10.0),
+            Point.new(20.0, 20.0),
+            Point.new(30.0, 30.0),
+            Point.new(40.0, 40.0),
+        )),
+        PathSeg.Cubic(CubicBez.new(
+            Point.new(50.0, 50.0),
+            Point.new(30.0, 30.0),
+            Point.new(20.0, 20.0),
+            Point.new(10.0, 10.0),
+        )),
+    ])
+    assert s2.to_svg() == "M10,10 C20,20 30,30 40,40 M50,50 C30,30 20,20 10,10"
+
+    // Error cases
+    let e_uninit: Option<SvgParseError> = try {
+        let _ = BezPath.from_svg("L10 10 100 0 0 100")?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert e_uninit == .Some(.UninitializedPath)
+
+    let e_unk: Option<SvgParseError> = try {
+        let _ = BezPath.from_svg("M0 0 X 10 10")?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert e_unk == .Some(.UnknownCommand('X'))
+
+    let e_eof: Option<SvgParseError> = try {
+        let _ = BezPath.from_svg("M 10")?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert e_eof == .Some(.UnexpectedEof)
+
+    let e_flag: Option<SvgParseError> = try {
+        let _ = BezPath.from_svg("M 0 0 A 10 10 0 2 0 20 20")?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert e_flag == .Some(.Wrong)
+}
+
+test "bezpath_flatten_accuracy" {
+    let circle = Circle.new(Point.new(50.0, 50.0), 40.0)
+    let path = circle.to_path(0.01)
+    let flat = Vec.new<PathEl>()
+    path.flatten_into(0.1, mut flat)
+    assert flat.len() > 20u64
+    // Every flattened vertex must lie within ~0.12 of radius 40 around (50, 50)
+    let i: u64 = 0u64
+    while i < flat.len() {
+        match flat[i] {
+            .MoveTo(p) | .LineTo(p) => {
+                let d = p.distance(Point.new(50.0, 50.0))
+                assert (d - 40.0).abs() < 0.15
+            },
+            .ClosePath => {},
+            _ => assert false,
+        }
+        i += 1u64
+    }
+}
+
+test "bezpath_fonttools_reverse_edge_cases" {
+    // Empty, single point, closed single point, multiple moves, duplicate point after move
+    let empty = BezPath.new()
+    assert empty.reverse_subpaths().len() == 0u64
+
+    let single = BezPath.from_svg("M0,0")?
+    assert single.reverse_subpaths().to_svg() == "M0,0"
+
+    let single_closed = BezPath.from_svg("M0,0 Z")?
+    assert single_closed.reverse_subpaths().to_svg() == "M0,0 Z"
+
+    let multi_move = BezPath.from_svg("M2,2 M3,3 Z M4,4")?
+    assert multi_move.reverse_subpaths().to_svg() == "M2,2 M3,3 Z M4,4"
+
+    let dup_after_move = BezPath.from_svg("M848,348 L848,348 Q848,526 449,704 Q848,171 848,348 Z")?
+    assert dup_after_move.reverse_subpaths().to_svg()
+        == "M848,348 Q848,171 449,704 Q848,526 848,348 L848,348 Z"
+
+    let open_curve_line = BezPath.from_svg("M0,0 C1,1 2,2 3,3 L4,4")?
+    assert open_curve_line.reverse_subpaths().to_svg() == "M4,4 L3,3 C2,2 1,1 0,0"
+}
+
+test "bezpath_subpaths_close_and_rect_segments" {
+    let multi = BezPath.from_svg("M10,10 L0,10 L0,0 L10,0 Z M100,100 M30,0 Q35,10,40,0 L30,0")?
+    let ranges = multi.subpath_ranges()
+    assert ranges.len() == 3u64
+    assert ranges[0u64] == (0u64, 5u64)
+    assert ranges[1u64] == (5u64, 6u64)
+    assert ranges[2u64] == (6u64, 9u64)
+
+    let open = BezPath.from_svg("M10,10 L100,20 L60,100 M110,10 L200,20 L160,100")?
+    let closed = open.close_all_subpaths()
+    assert closed.to_svg() == "M10,10 L100,20 L60,100 Z M110,10 L200,20 L160,100 Z"
+    // Idempotent when already closed
+    assert closed.close_all_subpaths().to_svg() == closed.to_svg()
+
+    // Rect segments do not insert spurious MoveTo
+    let r = Rect.from_points(Point.new(25.189500810000002, -105.0), Point.new(568.18950081, 176.0))
+    let p0 = r.to_path(0.0)
+    let p1 = BezPath.from_path_segments(p0.segments().view_of())
+    let i: u64 = 1u64
+    while i < p1.len() {
+        assert !(p1.elements()[i] is .MoveTo(_))
+        i += 1u64
+    }
+}
+
+test "cubicbez_tangents_to_point_and_circle_segment" {
+    // Arch cubic: tangent from apex (0.5, 2.0) passes through curve on left & right
+    let c = CubicBez.new(
+        Point.new(0.0, 0.0),
+        Point.new(0.0, 1.0),
+        Point.new(1.0, 1.0),
+        Point.new(1.0, 0.0),
+    )
+    let target = Point.new(0.5, 2.0)
+    let ts = c.tangents_to_point(target)
+    assert ts.len == 2u64
+    let i: u64 = 0u64
+    while i < ts.len {
+        let t = ts.items[i]
+        let pt = c.eval(t)
+        let dir = c.deriv().eval(t).to_vec2()
+        // Cross product of (target - pt) and tangent must vanish
+        assert target.sub(pt).cross(dir).abs() < 1e-9
+        i += 1u64
+    }
+
+    // CircleSegment area, perimeter, winding, to_path
+    let seg = Circle.new(Point.ZERO, 10.0).segment(4.0, 0.0, std.f64.HALF_PI)
+    assert near_f64(seg.area(), 0.5 * (100.0 - 16.0) * std.f64.HALF_PI, 1e-12)
+    assert seg.winding(Point.new(5.0, 5.0)) == 1i32
+    assert seg.winding(Point.new(1.0, 1.0)) == 0i32
+    assert seg.to_path(0.1).len() >= 4u64
+
+    // Axis packing
+    assert Axis.Horizontal.cross() == .Vertical
+    assert Axis.Vertical.pack_point(2.0, 5.0) == Point.new(5.0, 2.0)
+    assert Axis.Horizontal.pack_size(10.0, 20.0) == Size.new(10.0, 20.0)
+}

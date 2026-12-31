@@ -1,0 +1,1543 @@
+/// Parametric curves: `QuadBez`, `QuadSpline`, `CubicBez`, `CuspType`, `Arc`,
+/// `ArcAppendIter`, and `SvgArc` matching `kurbo 0.13.2`.
+namespace kurbo
+
+priv const MAX_SPLINE_SPLIT: u64 = 100u64
+priv const QUADRATIC_MAX_D3: f64 = 21.0
+priv const TO_QUAD_TOL: f64 = 0.1
+
+// ===========================================================================
+// Parabolic Flattening Helpers (shared by QuadBez, CubicBez, BezPath)
+// ===========================================================================
+
+@derive(Copy)
+priv struct FlattenParams {
+    priv a0: f64,
+    priv a2: f64,
+    priv u0: f64,
+    priv uscale: f64,
+    priv val: f64,
+}
+
+@inline
+priv fn approx_parabola_integral(x: f64) -> f64 {
+    let d: f64 = 0.67
+    let d4 = d * d * d * d
+    x / (1.0 - d + (d4 + 0.25 * x * x).sqrt().sqrt())
+}
+
+@inline
+priv fn approx_parabola_inv_integral(x: f64) -> f64 {
+    let b: f64 = 0.39
+    x * (1.0 - b + (b * b + 0.25 * x * x).sqrt())
+}
+
+// ===========================================================================
+// QuadBez
+// ===========================================================================
+
+/// A single quadratic Bézier segment.
+@derive(Copy, std.Eq, std.Show)
+pub struct QuadBez {
+    pub p0: Point,
+    pub p1: Point,
+    pub p2: Point,
+}
+
+@inline
+pub fn QuadBez.new(p0: Point, p1: Point, p2: Point) -> QuadBez {
+    QuadBez { p0, p1, p2 }
+}
+
+/// Degree-elevate this quadratic Bézier to an exact equivalent cubic Bézier.
+@inline
+pub fn QuadBez.raise(me: QuadBez) -> CubicBez {
+    let two_thirds = 2.0 / 3.0
+    CubicBez.new(
+        me.p0,
+        me.p0.add_vec(me.p1.sub(me.p0).mul(two_thirds)),
+        me.p2.add_vec(me.p1.sub(me.p2).mul(two_thirds)),
+        me.p2,
+    )
+}
+
+@inline
+pub fn QuadBez.is_finite(me: QuadBez) -> bool {
+    me.p0.is_finite() && me.p1.is_finite() && me.p2.is_finite()
+}
+
+@inline
+pub fn QuadBez.is_nan(me: QuadBez) -> bool {
+    me.p0.is_nan() || me.p1.is_nan() || me.p2.is_nan()
+}
+
+@inline
+pub fn QuadBez.eval(me: QuadBez, t: f64) -> Point {
+    let mt = 1.0 - t
+    me.p0.to_vec2().mul(mt * mt)
+        .add(me.p1.to_vec2().mul(mt * 2.0).add(me.p2.to_vec2().mul(t)).mul(t))
+        .to_point()
+}
+
+pub fn QuadBez.subsegment(me: QuadBez, range: RangeF64) -> QuadBez {
+    let t0 = range.start
+    let t1 = range.end
+    let p0 = me.eval(t0)
+    let p2 = me.eval(t1)
+    let p1 = p0.add_vec(me.p1.sub(me.p0).lerp(me.p2.sub(me.p1), t0).mul(t1 - t0))
+    QuadBez { p0, p1, p2 }
+}
+
+/// Subdivide into halves using de Casteljau's algorithm.
+@inline
+pub fn QuadBez.subdivide(me: QuadBez) -> (QuadBez, QuadBez) {
+    let pm = me.eval(0.5)
+    (
+        QuadBez.new(me.p0, me.p0.midpoint(me.p1), pm),
+        QuadBez.new(pm, me.p1.midpoint(me.p2), me.p2),
+    )
+}
+
+@inline
+pub fn QuadBez.start(me: QuadBez) -> Point {
+    me.p0
+}
+
+@inline
+pub fn QuadBez.end(me: QuadBez) -> Point {
+    me.p2
+}
+
+@inline
+pub fn QuadBez.deriv(me: QuadBez) -> Line {
+    Line.new(
+        me.p1.sub(me.p0).mul(2.0).to_point(),
+        me.p2.sub(me.p1).mul(2.0).to_point(),
+    )
+}
+
+/// Exact analytical arc length with 3-point Gauss-Legendre fallback for nearly straight curves.
+/// Matches `kurbo 0.13.2` (`QuadBez::arclen`).
+pub fn QuadBez.arclen(me: QuadBez, _accuracy: f64) -> f64 {
+    let d2 = me.p0.to_vec2().sub(me.p1.to_vec2().mul(2.0)).add(me.p2.to_vec2())
+    let a = d2.hypot2()
+    let d1 = me.p1.sub(me.p0)
+    let c = d1.hypot2()
+    if a < 5e-4 * c {
+        let p0v = me.p0.to_vec2()
+        let p1v = me.p1.to_vec2()
+        let p2v = me.p2.to_vec2()
+        let v0 = p0v.mul(-0.492943519233745)
+            .add(p1v.mul(0.430331482911935))
+            .add(p2v.mul(0.0626120363218102))
+            .hypot()
+        let v1 = me.p2.sub(me.p0).mul(0.4444444444444444).hypot()
+        let v2 = p0v.mul(-0.0626120363218102)
+            .sub(p1v.mul(0.430331482911935))
+            .add(p2v.mul(0.492943519233745))
+            .hypot()
+        return v0 + v1 + v2
+    }
+    let b = 2.0 * d2.dot(d1)
+    let sabc = (a + b + c).sqrt()
+    let a2 = 1.0 / a.sqrt()
+    let a32 = a2 * a2 * a2
+    let c2 = 2.0 * c.sqrt()
+    let ba_c2 = b * a2 + c2
+    let v0 = 0.25 * a2 * a2 * b * (2.0 * sabc - c2) + sabc
+    if ba_c2 * a2 < 1e-13 {
+        v0
+    } else {
+        v0 + 0.25 * a32 * (4.0 * c * a - b * b) * (((2.0 * a + b) * a2 + 2.0 * sabc) / ba_c2).ln()
+    }
+}
+
+/// Invert arc length using the ITP method.
+pub fn QuadBez.inv_arclen(me: QuadBez, arclen: f64, accuracy: f64) -> f64 {
+    if arclen <= 0.0 {
+        return 0.0
+    }
+    let total_arclen = me.arclen(accuracy)
+    if arclen >= total_arclen {
+        return 1.0
+    }
+    let t_last: f64 = 0.0
+    let arclen_last: f64 = 0.0
+    let epsilon = (accuracy / total_arclen).max(std.f64.EPSILON)
+    let n = 1.0 - epsilon.log2().ceil().min(0.0)
+    let inner_accuracy = accuracy / n
+    solve_itp(0.0, 1.0, epsilon, 1u64, 0.2, -arclen, total_arclen - arclen) { t =>
+        let (rng, dir): (RangeF64, f64) = if t > t_last {
+            (RangeF64.new(t_last, t), 1.0)
+        } else {
+            (RangeF64.new(t, t_last), -1.0)
+        }
+        let arc = me.subsegment(rng).arclen(inner_accuracy)
+        arclen_last += arc * dir
+        t_last = t
+        arclen_last - arclen
+    }
+}
+
+/// Exact Green's theorem signed area of this quadratic Bézier.
+@inline
+pub fn QuadBez.signed_area(me: QuadBez) -> f64 {
+    (me.p0.x * (2.0 * me.p1.y + me.p2.y)
+        + 2.0 * me.p1.x * (me.p2.y - me.p0.y)
+        - me.p2.x * (me.p0.y + 2.0 * me.p1.y))
+        * (1.0 / 6.0)
+}
+
+/// Nearest point on this quadratic Bézier to `p` using exact analytical cubic root finding.
+pub fn QuadBez.nearest(me: QuadBez, p: Point, _accuracy: f64) -> Nearest {
+    let d0 = me.p1.sub(me.p0)
+    let d1 = me.p0.to_vec2().add(me.p2.to_vec2()).sub(me.p1.to_vec2().mul(2.0))
+    let d = me.p0.sub(p)
+    let c0 = d.dot(d0)
+    let c1 = 2.0 * d0.hypot2() + d.dot(d1)
+    let c2 = 3.0 * d1.dot(d0)
+    let c3 = d1.hypot2()
+    let roots = solve_cubic(c0, c1, c2, c3)
+
+    let has_best: bool = false
+    let r_best: f64 = 0.0
+    let t_best: f64 = 0.0
+    let need_ends: bool = roots.len == 0u64
+
+    let i: u64 = 0u64
+    while i < roots.len {
+        let t = roots.items[i]
+        if t >= 0.0 && t <= 1.0 {
+            let r = me.eval(t).sub(p).hypot2()
+            if !has_best || r < r_best {
+                has_best = true
+                r_best = r
+                t_best = t
+            }
+        } else {
+            need_ends = true
+        }
+        i += 1u64
+    }
+    if need_ends || !has_best {
+        let r0 = me.p0.sub(p).hypot2()
+        if !has_best || r0 < r_best {
+            has_best = true
+            r_best = r0
+            t_best = 0.0
+        }
+        let r1 = me.p2.sub(p).hypot2()
+        if !has_best || r1 < r_best {
+            r_best = r1
+            t_best = 1.0
+        }
+    }
+    Nearest { distance_sq: r_best, t: t_best }
+}
+
+/// Signed curvature at parameter `t`.
+@inline
+pub fn QuadBez.curvature(me: QuadBez, t: f64) -> f64 {
+    let deriv = me.deriv()
+    let deriv2 = deriv.deriv()
+    let d = deriv.eval(t).to_vec2()
+    let d2 = deriv2.eval(t).to_vec2()
+    let h2 = d.hypot2()
+    d2.cross(d) / (h2 * h2.sqrt())
+}
+
+/// Analytical interior extrema parameters in `(0, 1)`, sorted ascending.
+pub fn QuadBez.extrema(me: QuadBez) -> Roots4 {
+    let result = Roots4.new()
+    let d0 = me.p1.sub(me.p0)
+    let d1 = me.p2.sub(me.p1)
+    let dd = d1.sub(d0)
+    if dd.x != 0.0 {
+        let t = -d0.x / dd.x
+        if t > 0.0 && t < 1.0 {
+            result.push(t)
+        }
+    }
+    if dd.y != 0.0 {
+        let t = -d0.y / dd.y
+        if t > 0.0 && t < 1.0 {
+            result.push(t)
+            if result.len == 2u64 && result.items[0u64] > t {
+                let tmp = result.items[0u64]
+                result.items[0u64] = t
+                result.items[1u64] = tmp
+            }
+        }
+    }
+    result
+}
+
+@inline
+pub fn QuadBez.extrema_ranges(me: QuadBez) -> ExtremaRanges {
+    ExtremaRanges.from_extrema(me.extrema())
+}
+
+/// Tight axis-aligned bounding box computed via exact extrema.
+pub fn QuadBez.bounding_box(me: QuadBez) -> Rect {
+    let bbox = Rect.from_points(me.p0, me.p2)
+    let ext = me.extrema()
+    let i: u64 = 0u64
+    while i < ext.len {
+        bbox = bbox.union_pt(me.eval(ext.items[i]))
+        i += 1u64
+    }
+    bbox
+}
+
+@inline
+pub fn QuadBez.transform(me: QuadBez, affine: Affine) -> QuadBez {
+    QuadBez {
+        p0: affine.transform_point(me.p0),
+        p1: affine.transform_point(me.p1),
+        p2: affine.transform_point(me.p2),
+    }
+}
+
+pub fn QuadBez.intersect_line(me: QuadBez, line: Line) -> LineIntersections {
+    PathSeg.Quad(me).intersect_line(line)
+}
+
+priv fn QuadBez.estimate_subdiv(me: QuadBez, sqrt_tol: f64) -> FlattenParams {
+    let d01 = me.p1.sub(me.p0)
+    let d12 = me.p2.sub(me.p1)
+    let dd = d01.sub(d12)
+    let cross = me.p2.sub(me.p0).cross(dd)
+    let inv_cross = 1.0 / cross
+    let x0 = d01.dot(dd) * inv_cross
+    let x2 = d12.dot(dd) * inv_cross
+    let scale = (cross / (dd.hypot() * (x2 - x0))).abs()
+
+    let a0 = approx_parabola_integral(x0)
+    let a2 = approx_parabola_integral(x2)
+    let val = if scale.is_finite() {
+        let da = (a2 - a0).abs()
+        let sqrt_scale = scale.sqrt()
+        if x0.signum() == x2.signum() {
+            da * sqrt_scale
+        } else {
+            let xmin = sqrt_tol / sqrt_scale
+            sqrt_tol * da / approx_parabola_integral(xmin)
+        }
+    } else {
+        0.0
+    }
+    let u0 = approx_parabola_inv_integral(a0)
+    let u2 = approx_parabola_inv_integral(a2)
+    let uscale = 1.0 / (u2 - u0)
+    FlattenParams { a0, a2, u0, uscale, val }
+}
+
+@inline
+priv fn QuadBez.determine_subdiv_t(me: QuadBez, params: FlattenParams, x: f64) -> f64 {
+    let _ = me
+    let a = params.a0 + (params.a2 - params.a0) * x
+    let u = approx_parabola_inv_integral(a)
+    (u - params.u0) * params.uscale
+}
+
+/// Flatten this quadratic Bézier into polyline `PathEl.LineTo` elements (zero heap allocations).
+/// Emits `MoveTo(p0)` followed by `LineTo(...)` ending at `p2`.
+pub fn QuadBez.flatten(me: QuadBez, tolerance: f64, cb: (PathEl) -> ()) {
+    cb(.MoveTo(me.p0))
+    quad_flatten_segments(me, tolerance.sqrt(), cb)
+}
+
+priv fn quad_flatten_segments(me: QuadBez, sqrt_tol: f64, cb: (PathEl) -> ()) {
+    let params = me.estimate_subdiv(sqrt_tol)
+    let nf = (0.5 * params.val / sqrt_tol).ceil()
+    let n: u64 = if nf.is_finite() && nf >= 1.0 { nf.to_u64() } else { 1u64 }
+    let step = 1.0 / n.to_f64()
+    let i: u64 = 1u64
+    while i < n {
+        let u = i.to_f64() * step
+        let t = me.determine_subdiv_t(params, u)
+        cb(.LineTo(me.eval(t)))
+        i += 1u64
+    }
+    cb(.LineTo(me.p2))
+}
+
+priv fn quad_solve_monotonic_for_y(me: QuadBez, y: f64) -> f64 {
+    let start = me.p0
+    let end = me.p2
+    let a = end.y - 2.0 * me.p1.y + start.y
+    let b = 2.0 * (me.p1.y - start.y)
+    let c = start.y - y
+    let roots = solve_quadratic(c, b, a)
+    let i: u64 = 0u64
+    while i < roots.len {
+        let t = roots.items[i]
+        if t >= 0.0 && t <= 1.0 {
+            return t
+        }
+        i += 1u64
+    }
+    if (start.y - y).abs() <= (end.y - y).abs() { 0.0 } else { 1.0 }
+}
+
+pub fn QuadBez.to_path(me: QuadBez, _tolerance: f64) -> BezPath {
+    let p = BezPath.with_capacity(2u64)
+    p.move_to(me.p0)
+    p.quad_to(me.p1, me.p2)
+    p
+}
+
+// ===========================================================================
+// QuadSpline
+// ===========================================================================
+
+/// A quadratic Bézier B-spline (implied on-curve midpoints between consecutive off-curve points).
+@derive(std.Eq, std.Show)
+pub struct QuadSpline {
+    priv pts: Vec<Point>,
+}
+
+pub fn QuadSpline.new(move points: Vec<Point>) -> QuadSpline {
+    QuadSpline { pts: move points }
+}
+
+pub fn QuadSpline.points(me: QuadSpline) -> [Point] {
+    me.pts.view_of()
+}
+
+pub fn QuadSpline.len(me: QuadSpline) -> u64 {
+    me.pts.len()
+}
+
+/// Iterate implied G1-continuous quadratic segments without allocating.
+pub fn QuadSpline.for_each_quad(me: QuadSpline, cb: (QuadBez) -> ()) {
+    let n = me.pts.len()
+    if n < 3u64 {
+        return
+    }
+    let idx: u64 = 0u64
+    while idx + 2u64 < n {
+        let p0 = me.pts[idx]
+        let p1 = me.pts[idx + 1u64]
+        let p2 = me.pts[idx + 2u64]
+        let q0 = if idx != 0u64 { p0.midpoint(p1) } else { p0 }
+        let q2 = if idx + 2u64 < n - 1u64 { p1.midpoint(p2) } else { p2 }
+        cb(QuadBez { p0: q0, p1, p2: q2 })
+        idx += 1u64
+    }
+}
+
+pub fn QuadSpline.to_quads(me: QuadSpline) -> Vec<QuadBez> {
+    let n = me.pts.len()
+    if n < 3u64 {
+        return Vec.new<QuadBez>()
+    }
+    let out = Vec.with_capacity<QuadBez>(n - 2u64)
+    me.for_each_quad { q => out.push(q) }
+    out
+}
+
+// ===========================================================================
+// CubicBez
+// ===========================================================================
+
+/// Classification result for cubic cusp detection.
+@derive(Copy, std.Eq, std.Show)
+pub enum CuspType {
+    Loop,
+    DoubleInflection,
+}
+
+/// A single cubic Bézier segment.
+@derive(Copy, std.Eq, std.Show)
+pub struct CubicBez {
+    pub p0: Point,
+    pub p1: Point,
+    pub p2: Point,
+    pub p3: Point,
+}
+
+@inline
+pub fn CubicBez.new(p0: Point, p1: Point, p2: Point, p3: Point) -> CubicBez {
+    CubicBez { p0, p1, p2, p3 }
+}
+
+@inline
+pub fn CubicBez.is_finite(me: CubicBez) -> bool {
+    me.p0.is_finite() && me.p1.is_finite() && me.p2.is_finite() && me.p3.is_finite()
+}
+
+@inline
+pub fn CubicBez.is_nan(me: CubicBez) -> bool {
+    me.p0.is_nan() || me.p1.is_nan() || me.p2.is_nan() || me.p3.is_nan()
+}
+
+@inline
+pub fn CubicBez.eval(me: CubicBez, t: f64) -> Point {
+    let mt = 1.0 - t
+    let p0v = me.p0.to_vec2()
+    let p1v = me.p1.to_vec2()
+    let p2v = me.p2.to_vec2()
+    let p3v = me.p3.to_vec2()
+    p0v.mul(mt * mt * mt)
+        .add(p1v.mul(mt * mt * 3.0).add(p2v.mul(mt * 3.0).add(p3v.mul(t)).mul(t)).mul(t))
+        .to_point()
+}
+
+pub fn CubicBez.subsegment(me: CubicBez, range: RangeF64) -> CubicBez {
+    let t0 = range.start
+    let t1 = range.end
+    let p0 = me.eval(t0)
+    let p3 = me.eval(t1)
+    let d = me.deriv()
+    let scale = (t1 - t0) * (1.0 / 3.0)
+    let p1 = p0.add_vec(d.eval(t0).to_vec2().mul(scale))
+    let p2 = p3.sub_vec(d.eval(t1).to_vec2().mul(scale))
+    CubicBez { p0, p1, p2, p3 }
+}
+
+/// Subdivide into halves using de Casteljau's algorithm.
+@inline
+pub fn CubicBez.subdivide(me: CubicBez) -> (CubicBez, CubicBez) {
+    let pm = me.eval(0.5)
+    let p0v = me.p0.to_vec2()
+    let p1v = me.p1.to_vec2()
+    let p2v = me.p2.to_vec2()
+    let p3v = me.p3.to_vec2()
+    (
+        CubicBez.new(
+            me.p0,
+            me.p0.midpoint(me.p1),
+            p0v.add(p1v.mul(2.0)).add(p2v).mul(0.25).to_point(),
+            pm,
+        ),
+        CubicBez.new(
+            pm,
+            p1v.add(p2v.mul(2.0)).add(p3v).mul(0.25).to_point(),
+            me.p2.midpoint(me.p3),
+            me.p3,
+        ),
+    )
+}
+
+@inline
+pub fn CubicBez.start(me: CubicBez) -> Point {
+    me.p0
+}
+
+@inline
+pub fn CubicBez.end(me: CubicBez) -> Point {
+    me.p3
+}
+
+@inline
+pub fn CubicBez.deriv(me: CubicBez) -> QuadBez {
+    QuadBez.new(
+        me.p1.sub(me.p0).mul(3.0).to_point(),
+        me.p2.sub(me.p1).mul(3.0).to_point(),
+        me.p3.sub(me.p2).mul(3.0).to_point(),
+    )
+}
+
+/// Estimate arc length with arbitrary Gauss-Legendre `(weight, abscissa)` pairs.
+pub fn CubicBez.gauss_arclen(me: CubicBez, coeffs: [(f64, f64)]) -> f64 {
+    let d = me.deriv()
+    let sum: f64 = 0.0
+    let i: u64 = 0u64
+    let n = coeffs.len()
+    while i < n {
+        let (wi, xi) = coeffs[i]
+        sum += wi * d.eval(0.5 * (xi + 1.0)).to_vec2().hypot()
+        i += 1u64
+    }
+    sum * 0.5
+}
+
+@inline
+priv fn arclen_quadrature_core(coeffs: [(f64, f64)], dm: Vec2, dm1: Vec2, dm2: Vec2) -> f64 {
+    let sum: f64 = 0.0
+    let i: u64 = 0u64
+    let n = coeffs.len()
+    while i < n {
+        let (wi, xi) = coeffs[i]
+        let d = dm.add(dm2.mul(xi * xi))
+        let dm1x = dm1.mul(xi)
+        let dpx = d.add(dm1x).hypot()
+        let dmx = d.sub(dm1x).hypot()
+        sum += (1.5 * wi) * (dpx + dmx)
+        i += 1u64
+    }
+    sum
+}
+
+priv fn cubic_arclen_rec(c: CubicBez, accuracy: f64, depth: u64) -> f64 {
+    let d03 = c.p3.sub(c.p0)
+    let d01 = c.p1.sub(c.p0)
+    let d12 = c.p2.sub(c.p1)
+    let d23 = c.p3.sub(c.p2)
+    let lp_lc = d01.hypot() + d12.hypot() + d23.hypot() - d03.hypot()
+    let dd1 = d12.sub(d01)
+    let dd2 = d23.sub(d12)
+    let dm = d01.add(d23).mul(0.25).add(d12.mul(0.5))
+    let dm1 = dd2.add(dd1).mul(0.5)
+    let dm2 = dd2.sub(dd1).mul(0.25)
+
+    let est: f64 = 0.0
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let (wi, xi) = GAUSS_LEGENDRE_COEFFS_8[i]
+        let d_norm2 = dm.add(dm1.mul(xi)).add(dm2.mul(xi * xi)).hypot2()
+        let dd_norm2 = dm1.add(dm2.mul(2.0 * xi)).hypot2()
+        est += wi * (dd_norm2 / d_norm2)
+        i += 1u64
+    }
+    let e3 = est * est * est
+    let est_gauss8_error = (e3 * 2.5e-6).min(3e-2) * lp_lc
+    if est_gauss8_error < accuracy {
+        return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_8_HALF, dm, dm1, dm2)
+    }
+    let e6 = e3 * e3
+    let est_gauss16_error = (e6 * 1.5e-11).min(9e-3) * lp_lc
+    if est_gauss16_error < accuracy {
+        return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_16_HALF, dm, dm1, dm2)
+    }
+    let e9 = e6 * e3
+    let est_gauss24_error = (e9 * 3.5e-16).min(3.5e-3) * lp_lc
+    if est_gauss24_error < accuracy || depth >= 20u64 {
+        return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_24_HALF, dm, dm1, dm2)
+    }
+    let (c0, c1) = c.subdivide()
+    cubic_arclen_rec(c0, accuracy * 0.5, depth + 1u64)
+        + cubic_arclen_rec(c1, accuracy * 0.5, depth + 1u64)
+}
+
+/// Adaptive Gauss-Legendre 8/16/24-point arc length matching `kurbo 0.13.2`.
+pub fn CubicBez.arclen(me: CubicBez, accuracy: f64) -> f64 {
+    cubic_arclen_rec(me, accuracy, 0u64)
+}
+
+/// Invert arc length using the ITP method.
+pub fn CubicBez.inv_arclen(me: CubicBez, arclen: f64, accuracy: f64) -> f64 {
+    if arclen <= 0.0 {
+        return 0.0
+    }
+    let total_arclen = me.arclen(accuracy)
+    if arclen >= total_arclen {
+        return 1.0
+    }
+    let t_last: f64 = 0.0
+    let arclen_last: f64 = 0.0
+    let epsilon = (accuracy / total_arclen).max(std.f64.EPSILON)
+    let n = 1.0 - epsilon.log2().ceil().min(0.0)
+    let inner_accuracy = accuracy / n
+    solve_itp(0.0, 1.0, epsilon, 1u64, 0.2, -arclen, total_arclen - arclen) { t =>
+        let (rng, dir): (RangeF64, f64) = if t > t_last {
+            (RangeF64.new(t_last, t), 1.0)
+        } else {
+            (RangeF64.new(t, t_last), -1.0)
+        }
+        let arc = me.subsegment(rng).arclen(inner_accuracy)
+        arclen_last += arc * dir
+        t_last = t
+        arclen_last - arclen
+    }
+}
+
+/// Exact Green's theorem signed area of this cubic Bézier.
+@inline
+pub fn CubicBez.signed_area(me: CubicBez) -> f64 {
+    (me.p0.x * (6.0 * me.p1.y + 3.0 * me.p2.y + me.p3.y)
+        + 3.0
+            * (me.p1.x * (-2.0 * me.p0.y + me.p2.y + me.p3.y)
+                - me.p2.x * (me.p0.y + me.p1.y - 2.0 * me.p3.y))
+        - me.p3.x * (me.p0.y + 3.0 * me.p1.y + 6.0 * me.p2.y))
+        * (1.0 / 20.0)
+}
+
+/// Nearest point on this cubic Bézier to `p` via exact degree-5 critical point solving.
+/// Zero heap allocations.
+pub fn CubicBez.nearest(me: CubicBez, p: Point, accuracy: f64) -> Nearest {
+    let q0 = me.p0.sub(p)
+    let q1 = me.p1.sub(me.p0).mul(3.0)
+    let p0v = me.p0.to_vec2()
+    let p1v = me.p1.to_vec2()
+    let p2v = me.p2.to_vec2()
+    let p3v = me.p3.to_vec2()
+    let q2 = p0v.sub(p1v.mul(2.0)).add(p2v).mul(3.0)
+    let q3 = p0v.neg().add(p1v.mul(3.0)).sub(p2v.mul(3.0)).add(p3v)
+
+    let c0 = q0.dot(q1)
+    let c1 = q1.hypot2() + 2.0 * q2.dot(q0)
+    let c2 = 3.0 * (q2.dot(q1) + q3.dot(q0))
+    let c3 = 4.0 * q3.dot(q1) + 2.0 * q2.hypot2()
+    let c4 = 5.0 * q3.dot(q2)
+    let c5 = 3.0 * q3.hypot2()
+
+    let roots = solve_quintic_between([c0, c1, c2, c3, c4, c5], 0.0, 1.0, accuracy)
+    let has_best: bool = false
+    let r_best: f64 = 0.0
+    let t_best: f64 = 0.0
+    let i: u64 = 0u64
+    while i < roots.len {
+        let t = roots.items[i]
+        let r = me.eval(t).sub(p).hypot2()
+        if !has_best || r < r_best {
+            has_best = true
+            r_best = r
+            t_best = t
+        }
+        i += 1u64
+    }
+    if roots.len != 5u64 || !has_best {
+        let r0 = me.p0.sub(p).hypot2()
+        if !has_best || r0 < r_best {
+            has_best = true
+            r_best = r0
+            t_best = 0.0
+        }
+        let r1 = me.p3.sub(p).hypot2()
+        if !has_best || r1 < r_best {
+            r_best = r1
+            t_best = 1.0
+        }
+    }
+    Nearest { distance_sq: r_best, t: t_best }
+}
+
+/// Signed curvature at parameter `t`.
+@inline
+pub fn CubicBez.curvature(me: CubicBez, t: f64) -> f64 {
+    let deriv = me.deriv()
+    let deriv2 = deriv.deriv()
+    let d = deriv.eval(t).to_vec2()
+    let d2 = deriv2.eval(t).to_vec2()
+    let h2 = d.hypot2()
+    d2.cross(d) / (h2 * h2.sqrt())
+}
+
+priv fn push_cubic_extrema_coord(mut result: Roots4, d0: f64, d1: f64, d2: f64) {
+    let a = d0 - 2.0 * d1 + d2
+    let b = 2.0 * (d1 - d0)
+    let c = d0
+    let roots = solve_quadratic(c, b, a)
+    let i: u64 = 0u64
+    while i < roots.len {
+        let t = roots.items[i]
+        if t > 0.0 && t < 1.0 {
+            result.push(t)
+        }
+        i += 1u64
+    }
+}
+
+/// Analytical interior extrema parameters in `(0, 1)`, sorted ascending.
+pub fn CubicBez.extrema(me: CubicBez) -> Roots4 {
+    let result = Roots4.new()
+    let d0 = me.p1.sub(me.p0)
+    let d1 = me.p2.sub(me.p1)
+    let d2 = me.p3.sub(me.p2)
+    push_cubic_extrema_coord(mut result, d0.x, d1.x, d2.x)
+    push_cubic_extrema_coord(mut result, d0.y, d1.y, d2.y)
+    result.sort_asc()
+    result
+}
+
+@inline
+pub fn CubicBez.extrema_ranges(me: CubicBez) -> ExtremaRanges {
+    ExtremaRanges.from_extrema(me.extrema())
+}
+
+/// Tight axis-aligned bounding box computed via exact extrema.
+pub fn CubicBez.bounding_box(me: CubicBez) -> Rect {
+    let bbox = Rect.from_points(me.p0, me.p3)
+    let ext = me.extrema()
+    let i: u64 = 0u64
+    while i < ext.len {
+        bbox = bbox.union_pt(me.eval(ext.items[i]))
+        i += 1u64
+    }
+    bbox
+}
+
+/// Exact inflection point parameters in `[0, 1]` (at most 2).
+pub fn CubicBez.inflections(me: CubicBez) -> Roots2 {
+    let a = me.p1.sub(me.p0)
+    let b = me.p2.sub(me.p1).sub(a)
+    let c = me.p3.sub(me.p0).sub(me.p2.sub(me.p1).mul(3.0))
+    let raw = solve_quadratic(a.cross(b), a.cross(c), b.cross(c))
+    let out = Roots2.new()
+    let i: u64 = 0u64
+    while i < raw.len {
+        let t = raw.items[i]
+        if t >= 0.0 && t <= 1.0 {
+            out.push(t)
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn CubicBez.parameters(me: CubicBez) -> (Vec2, Vec2, Vec2, Vec2) {
+    let c = me.p1.sub(me.p0).mul(3.0)
+    let b = me.p2.sub(me.p1).mul(3.0).sub(c)
+    let d = me.p0.to_vec2()
+    let a = me.p3.to_vec2().sub(d).sub(c).sub(b)
+    (a, b, c, d)
+}
+
+priv fn CubicBez.from_parameters(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> CubicBez {
+    let p0 = d.to_point()
+    let p1 = c.div_exact(3.0).to_point().add_vec(d)
+    let p2 = b.add(c).div_exact(3.0).to_point().add_vec(p1.to_vec2())
+    let p3 = a.add(d).add(c).add(b).to_point()
+    CubicBez.new(p0, p1, p2, p3)
+}
+
+/// Find parameters `t` in `[0, 1]` whose tangent line passes through `p`.
+pub fn CubicBez.tangents_to_point(me: CubicBez, p: Point) -> Roots4 {
+    let (a, b, c, d_orig) = me.parameters()
+    let d = d_orig.sub(p.to_vec2())
+    let c4 = b.cross(a)
+    let c3 = 2.0 * c.cross(a)
+    let c2 = c.cross(b) + 3.0 * d.cross(a)
+    let c1 = 2.0 * d.cross(b)
+    let c0 = d.cross(c)
+    let raw = solve_quartic(c0, c1, c2, c3, c4)
+    let out = Roots4.new()
+    let i: u64 = 0u64
+    while i < raw.len {
+        let t = raw.items[i]
+        if t >= 0.0 && t <= 1.0 {
+            out.push(t)
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Number of quadratic subdivisions needed by `to_quads` at `accuracy`.
+@inline
+pub fn CubicBez.to_quads_count(me: CubicBez, accuracy: f64) -> u64 {
+    let max_hypot2 = 432.0 * accuracy * accuracy
+    let p1x2 = me.p1.to_vec2().mul(3.0).sub(me.p0.to_vec2())
+    let p2x2 = me.p2.to_vec2().mul(3.0).sub(me.p3.to_vec2())
+    let err = p2x2.sub(p1x2).hypot2()
+    let nf = (err / max_hypot2).pow(1.0 / 6.0).ceil()
+    if nf.is_finite() && nf >= 1.0 { nf.to_u64() } else { 1u64 }
+}
+
+@inline
+priv fn CubicBez.quad_piece(me: CubicBez, i: u64, n: u64) -> (f64, f64, QuadBez) {
+    let nf = n.to_f64()
+    let t0 = i.to_f64() / nf
+    let t1 = (i + 1u64).to_f64() / nf
+    let seg = me.subsegment(RangeF64.new(t0, t1))
+    let p1x2 = seg.p1.to_vec2().mul(3.0).sub(seg.p0.to_vec2())
+    let p2x2 = seg.p2.to_vec2().mul(3.0).sub(seg.p3.to_vec2())
+    let q = QuadBez.new(seg.p0, p1x2.add(p2x2).mul(0.25).to_point(), seg.p3)
+    (t0, t1, q)
+}
+
+/// Convert this cubic Bézier into approximating quadratic Béziers without allocating,
+/// invoking `cb(t0, t1, quad)` for each segment (always at least one).
+pub fn CubicBez.to_quads(me: CubicBez, accuracy: f64, cb: (f64, f64, QuadBez) -> ()) {
+    let n = me.to_quads_count(accuracy)
+    let i: u64 = 0u64
+    while i < n {
+        let (t0, t1, q) = me.quad_piece(i, n)
+        cb(t0, t1, q)
+        i += 1u64
+    }
+}
+
+/// Collect `to_quads` segments into a `Vec<(f64, f64, QuadBez)>`.
+pub fn CubicBez.to_quads_vec(me: CubicBez, accuracy: f64) -> Vec<(f64, f64, QuadBez)> {
+    let n = me.to_quads_count(accuracy)
+    let out = Vec.with_capacity<(f64, f64, QuadBez)>(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(me.quad_piece(i, n))
+        i += 1u64
+    }
+    out
+}
+
+/// cu2qu subdivision helpers (`approx_spline` and `cubics_to_quadratic_splines`).
+priv fn CubicBez.third_difference(me: CubicBez) -> f64 {
+    me.p3.to_vec2()
+        .sub(me.p2.to_vec2().mul(3.0))
+        .add(me.p1.to_vec2().mul(3.0))
+        .sub(me.p0.to_vec2())
+        .hypot()
+}
+
+priv fn CubicBez.approx_quad_control(me: CubicBez, t: f64) -> Point {
+    let p1 = me.p0.add_vec(me.p1.sub(me.p0).mul(1.5))
+    let p2 = me.p3.add_vec(me.p2.sub(me.p3).mul(1.5))
+    p1.lerp(p2, t)
+}
+
+priv fn CubicBez.subdivide_2(me: CubicBez) -> (CubicBez, CubicBez) {
+    let p0 = me.p0.to_vec2()
+    let p1 = me.p1.to_vec2()
+    let p2 = me.p2.to_vec2()
+    let p3 = me.p3.to_vec2()
+    let mid = p0.add(p1.add(p2).mul(3.0)).add(p3).mul(0.125)
+    let deriv3 = p3.add(p2).sub(p1).sub(p0).mul(0.125)
+    let left = CubicBez.new(
+        me.p0,
+        p0.add(p1).mul(0.5).to_point(),
+        mid.sub(deriv3).to_point(),
+        mid.to_point(),
+    )
+    let right = CubicBez.new(
+        mid.to_point(),
+        mid.add(deriv3).to_point(),
+        p2.add(p3).mul(0.5).to_point(),
+        me.p3,
+    )
+    (left, right)
+}
+
+priv fn CubicBez.subdivide_3(me: CubicBez) -> (CubicBez, CubicBez, CubicBez) {
+    let p0 = me.p0.to_vec2()
+    let p1 = me.p1.to_vec2()
+    let p2 = me.p2.to_vec2()
+    let p3 = me.p3.to_vec2()
+    let one_27th = 1.0 / 27.0
+    let mid1 = p0.mul(8.0).add(p1.mul(12.0)).add(p2.mul(6.0)).add(p3).mul(one_27th).to_point()
+    let deriv1 = p3.add(p2.mul(3.0)).sub(p0.mul(4.0)).mul(one_27th)
+    let mid2 = p0.add(p1.mul(6.0)).add(p2.mul(12.0)).add(p3.mul(8.0)).mul(one_27th).to_point()
+    let deriv2 = p3.mul(4.0).sub(p1.mul(3.0)).sub(p0).mul(one_27th)
+    let left = CubicBez.new(
+        me.p0,
+        p0.mul(2.0).add(p1).div_exact(3.0).to_point(),
+        mid1.sub_vec(deriv1),
+        mid1,
+    )
+    let mid = CubicBez.new(mid1, mid1.add_vec(deriv1), mid2.sub_vec(deriv2), mid2)
+    let right = CubicBez.new(
+        mid2,
+        mid2.add_vec(deriv2),
+        p2.add(p3.mul(2.0)).div_exact(3.0).to_point(),
+        me.p3,
+    )
+    (left, mid, right)
+}
+
+priv fn CubicBez.fit_inside_at_depth(me: CubicBez, distance: f64, depth: u32) -> bool {
+    let p0 = me.p0.to_vec2()
+    let p1 = me.p1.to_vec2()
+    let p2 = me.p2.to_vec2()
+    let p3 = me.p3.to_vec2()
+    if p2.hypot() <= distance && p1.hypot() <= distance {
+        return true
+    }
+    let mid = p0.add(p1.add(p2).mul(3.0)).add(p3).mul(0.125)
+    if !(mid.hypot() <= distance) {
+        return false
+    }
+    if depth == 64u32 {
+        return true
+    }
+    let (left, right) = me.subdivide_2()
+    left.fit_inside_at_depth(distance, depth + 1u32)
+        && right.fit_inside_at_depth(distance, depth + 1u32)
+}
+
+priv fn CubicBez.try_approx_quadratic(me: CubicBez, accuracy: f64) -> Option<QuadBez> {
+    if !(me.third_difference() <= accuracy * QUADRATIC_MAX_D3) {
+        return .None
+    }
+    let q1_opt: Option<Point> = match Line.new(me.p0, me.p1).crossing_point(Line.new(me.p2, me.p3)) {
+        .Some(pt) => .Some(pt),
+        .None => {
+            if me.p1 == me.p2 && (me.p0 == me.p1 || me.p2 == me.p3) {
+                .Some(me.p1)
+            } else {
+                .None
+            }
+        },
+    }
+    let .Some(q1) = q1_opt else { return .None }
+    let c1 = me.p0.lerp(q1, 2.0 / 3.0)
+    let c2 = me.p3.lerp(q1, 2.0 / 3.0)
+    let err_cubic = CubicBez.new(
+        Point.ZERO,
+        c1.sub_vec(me.p1.to_vec2()),
+        c2.sub_vec(me.p2.to_vec2()),
+        Point.ZERO,
+    )
+    if !err_cubic.fit_inside_at_depth(accuracy, 0u32) {
+        return .None
+    }
+    .Some(QuadBez.new(me.p0, q1, me.p3))
+}
+
+priv fn spline_error_factor(n: u64) -> f64 {
+    let nf = n.to_f64()
+    let g = (nf - 2.0) / (4.0 * (nf - 1.0))
+    let op = 1.0 + g
+    let err = (4.0 / 27.0) * op * op * op
+    if nf > 3.0 {
+        let c = (nf - 3.0) / (4.0 * (nf - 1.0))
+        let w = c / 3.0
+        err = err.max(c + 2.0 * w * w.sqrt())
+    }
+    err
+}
+
+priv fn spline_count(d3: f64, accuracy: f64) -> Option<u64> {
+    let n: u64 = 2u64
+    while n <= MAX_SPLINE_SPLIT {
+        let n3 = (n * n * n).to_f64()
+        if d3 <= accuracy * (n3 / spline_error_factor(n)) {
+            return .Some(n)
+        }
+        n += 1u64
+    }
+    .None
+}
+
+priv fn CubicBez.approx_spline_n(me: CubicBez, n: u64) -> QuadSpline {
+    let spline = Vec.with_capacity<Point>(n + 2u64)
+    spline.push(me.p0)
+    let denom = (n - 1u64).to_f64()
+    if n == 2u64 {
+        let (l, r) = me.subdivide_2()
+        spline.push(l.approx_quad_control(0.0))
+        spline.push(r.approx_quad_control(1.0))
+    } else if n == 3u64 {
+        let (l, m, r) = me.subdivide_3()
+        spline.push(l.approx_quad_control(0.0))
+        spline.push(m.approx_quad_control(0.5))
+        spline.push(r.approx_quad_control(1.0))
+    } else if n == 4u64 {
+        let (l, r) = me.subdivide_2()
+        let (ll, lr) = l.subdivide_2()
+        let (rl, rr) = r.subdivide_2()
+        spline.push(ll.approx_quad_control(0.0))
+        spline.push(lr.approx_quad_control(1.0 / 3.0))
+        spline.push(rl.approx_quad_control(2.0 / 3.0))
+        spline.push(rr.approx_quad_control(1.0))
+    } else if n == 6u64 {
+        let (l, r) = me.subdivide_2()
+        let (l1, l2, l3) = l.subdivide_3()
+        let (r1, r2, r3) = r.subdivide_3()
+        spline.push(l1.approx_quad_control(0.0))
+        spline.push(l2.approx_quad_control(1.0 / 5.0))
+        spline.push(l3.approx_quad_control(2.0 / 5.0))
+        spline.push(r1.approx_quad_control(3.0 / 5.0))
+        spline.push(r2.approx_quad_control(4.0 / 5.0))
+        spline.push(r3.approx_quad_control(1.0))
+    } else {
+        let (a, b, c, d) = me.parameters()
+        let dt = 1.0 / n.to_f64()
+        let delta_2 = dt * dt
+        let delta_3 = dt * delta_2
+        let i: u64 = 0u64
+        while i < n {
+            let t1 = i.to_f64() * dt
+            let t1_2 = t1 * t1
+            let a1 = a.mul(delta_3)
+            let b1 = a.mul(3.0 * t1).add(b).mul(delta_2)
+            let c1 = b.mul(2.0 * t1).add(c).add(a.mul(3.0 * t1_2)).mul(dt)
+            let d1 = a.mul(t1 * t1_2).add(b.mul(t1_2)).add(c.mul(t1)).add(d)
+            let piece = CubicBez.from_parameters(a1, b1, c1, d1)
+            spline.push(piece.approx_quad_control(i.to_f64() / denom))
+            i += 1u64
+        }
+    }
+    spline.push(me.p3)
+    QuadSpline.new(move spline)
+}
+
+/// Approximate this cubic Bézier as a G1-continuous quadratic B-spline (cu2qu algorithm).
+pub fn CubicBez.approx_spline(me: CubicBez, accuracy: f64) -> Option<QuadSpline> {
+    if me.try_approx_quadratic(accuracy) is .Some(quad) {
+        let pts = Vec.with_capacity<Point>(3u64)
+        pts.push(quad.p0)
+        pts.push(quad.p1)
+        pts.push(quad.p2)
+        return .Some(QuadSpline.new(move pts))
+    }
+    let .Some(n) = spline_count(me.third_difference(), accuracy) else {
+        return .None
+    }
+    .Some(me.approx_spline_n(n))
+}
+
+/// Convert multiple cubic Béziers into quadratic B-splines with identical point counts (cu2qu).
+pub fn cubics_to_quadratic_splines(curves: [CubicBez], accuracy: f64) -> Option<Vec<QuadSpline>> {
+    let m = curves.len()
+    let singles = Vec.with_capacity<QuadSpline>(m)
+    let all_single: bool = true
+    let i: u64 = 0u64
+    while i < m {
+        if curves[i].try_approx_quadratic(accuracy) is .Some(q) {
+            let pts = Vec.with_capacity<Point>(3u64)
+            pts.push(q.p0)
+            pts.push(q.p1)
+            pts.push(q.p2)
+            singles.push(QuadSpline.new(move pts))
+        } else {
+            all_single = false
+            break
+        }
+        i += 1u64
+    }
+    if all_single {
+        return .Some(move singles)
+    }
+    let max_n: u64 = 0u64
+    let j: u64 = 0u64
+    while j < m {
+        let .Some(cnt) = spline_count(curves[j].third_difference(), accuracy) else {
+            return .None
+        }
+        if cnt > max_n {
+            max_n = cnt
+        }
+        j += 1u64
+    }
+    let out = Vec.with_capacity<QuadSpline>(m)
+    let k: u64 = 0u64
+    while k < m {
+        out.push(curves[k].approx_spline_n(max_n))
+        k += 1u64
+    }
+    .Some(move out)
+}
+
+@inline
+pub fn CubicBez.transform(me: CubicBez, affine: Affine) -> CubicBez {
+    CubicBez {
+        p0: affine.transform_point(me.p0),
+        p1: affine.transform_point(me.p1),
+        p2: affine.transform_point(me.p2),
+        p3: affine.transform_point(me.p3),
+    }
+}
+
+pub fn CubicBez.intersect_line(me: CubicBez, line: Line) -> LineIntersections {
+    PathSeg.Cubic(me).intersect_line(line)
+}
+
+/// Zero-allocation parabolic flattening of this cubic Bézier.
+/// Emits `MoveTo(p0)` followed by `LineTo(...)` ending at `p3`.
+pub fn CubicBez.flatten(me: CubicBez, tolerance: f64, cb: (PathEl) -> ()) {
+    cb(.MoveTo(me.p0))
+    cubic_flatten_segments(me, tolerance, tolerance.sqrt(), cb)
+}
+
+priv fn cubic_flatten_segments(
+    me: CubicBez,
+    tolerance: f64,
+    sqrt_tol: f64,
+    cb: (PathEl) -> (),
+) {
+    let n_quads = me.to_quads_count(tolerance * TO_QUAD_TOL)
+    let sqrt_remain_tol = sqrt_tol * (1.0 - TO_QUAD_TOL).sqrt()
+
+    if n_quads <= 16u64 {
+        let zf = FlattenParams { a0: 0.0, a2: 0.0, u0: 0.0, uscale: 0.0, val: 0.0 }
+        let zq = QuadBez.new(Point.ZERO, Point.ZERO, Point.ZERO)
+        let q_cache: [QuadBez; 16] = [
+            zq, zq, zq, zq, zq, zq, zq, zq,
+            zq, zq, zq, zq, zq, zq, zq, zq,
+        ]
+        let p_cache: [FlattenParams; 16] = [
+            zf, zf, zf, zf, zf, zf, zf, zf,
+            zf, zf, zf, zf, zf, zf, zf, zf,
+        ]
+        let sum: f64 = 0.0
+        let k: u64 = 0u64
+        while k < n_quads {
+            let (_, _, q) = me.quad_piece(k, n_quads)
+            let params = q.estimate_subdiv(sqrt_remain_tol)
+            sum += params.val
+            q_cache[k] = q
+            p_cache[k] = params
+            k += 1u64
+        }
+        let nf = (0.5 * sum / sqrt_remain_tol).ceil()
+        let n: u64 = if nf.is_finite() && nf >= 1.0 { nf.to_u64() } else { 1u64 }
+        let step = sum / n.to_f64()
+        let i: u64 = 1u64
+        let val_sum: f64 = 0.0
+        let qi: u64 = 0u64
+        while qi < n_quads {
+            let q = q_cache[qi]
+            let params = p_cache[qi]
+            let target = i.to_f64() * step
+            let recip_val = 1.0 / params.val
+            while target < val_sum + params.val {
+                let u = (target - val_sum) * recip_val
+                let t = q.determine_subdiv_t(params, u)
+                cb(.LineTo(q.eval(t)))
+                i += 1u64
+                if i == n + 1u64 {
+                    break
+                }
+                target = i.to_f64() * step
+            }
+            val_sum += params.val
+            qi += 1u64
+        }
+        cb(.LineTo(me.p3))
+        return
+    }
+
+    // Two-pass zero-allocation fallback for ultra-tight tolerances (> 16 quads).
+    let sum: f64 = 0.0
+    let k: u64 = 0u64
+    while k < n_quads {
+        let (_, _, q) = me.quad_piece(k, n_quads)
+        let params = q.estimate_subdiv(sqrt_remain_tol)
+        sum += params.val
+        k += 1u64
+    }
+    let nf = (0.5 * sum / sqrt_remain_tol).ceil()
+    let n: u64 = if nf.is_finite() && nf >= 1.0 { nf.to_u64() } else { 1u64 }
+    let step = sum / n.to_f64()
+    let i: u64 = 1u64
+    let val_sum: f64 = 0.0
+    let qi: u64 = 0u64
+    while qi < n_quads {
+        let (_, _, q) = me.quad_piece(qi, n_quads)
+        let params = q.estimate_subdiv(sqrt_remain_tol)
+        let target = i.to_f64() * step
+        let recip_val = 1.0 / params.val
+        while target < val_sum + params.val {
+            let u = (target - val_sum) * recip_val
+            let t = q.determine_subdiv_t(params, u)
+            cb(.LineTo(q.eval(t)))
+            i += 1u64
+            if i == n + 1u64 {
+                break
+            }
+            target = i.to_f64() * step
+        }
+        val_sum += params.val
+        qi += 1u64
+    }
+    cb(.LineTo(me.p3))
+}
+
+priv fn cubic_solve_monotonic_for_y(me: CubicBez, y: f64) -> f64 {
+    let start = me.p0
+    let end = me.p3
+    let a = end.y - 3.0 * me.p2.y + 3.0 * me.p1.y - start.y
+    let b = 3.0 * (me.p2.y - 2.0 * me.p1.y + start.y)
+    let c = 3.0 * (me.p1.y - start.y)
+    let d = start.y - y
+    let roots = solve_cubic(d, c, b, a)
+    let i: u64 = 0u64
+    while i < roots.len {
+        let t = roots.items[i]
+        if t >= 0.0 && t <= 1.0 {
+            return t
+        }
+        i += 1u64
+    }
+    if (start.y - y).abs() <= (end.y - y).abs() { 0.0 } else { 1.0 }
+}
+
+pub fn CubicBez.to_path(me: CubicBez, _tolerance: f64) -> BezPath {
+    let p = BezPath.with_capacity(2u64)
+    p.move_to(me.p0)
+    p.curve_to(me.p1, me.p2, me.p3)
+    p
+}
+
+// ===========================================================================
+// Elliptical Arc & SvgArc
+// ===========================================================================
+
+/// A single elliptical arc segment.
+@derive(Copy, std.Eq, std.Show)
+pub struct Arc {
+    pub center: Point,
+    pub radii: Vec2,
+    pub start_angle: f64,
+    pub sweep_angle: f64,
+    pub x_rotation: f64,
+}
+
+/// Zero-allocation cursor yielding `PathEl.CurveTo` segments for an `Arc`.
+@derive(std.Eq, std.Show)
+pub struct ArcAppendIter {
+    priv idx: u64,
+    priv center: Point,
+    priv radii: Vec2,
+    priv x_rotation: f64,
+    priv n: u64,
+    priv arm_len: f64,
+    priv angle_step: f64,
+    priv p0: Vec2,
+    priv angle0: f64,
+}
+
+/// An SVG endpoint-parameterized elliptical arc.
+@derive(Copy, std.Eq, std.Show)
+pub struct SvgArc {
+    pub from: Point,
+    pub to: Point,
+    pub radii: Vec2,
+    pub x_rotation: f64,
+    pub large_arc: bool,
+    pub sweep: bool,
+}
+
+@inline
+pub fn SvgArc.is_straight_line(me: SvgArc) -> bool {
+    me.radii.x.abs() <= 1e-5 || me.radii.y.abs() <= 1e-5 || me.from == me.to
+}
+
+@inline
+pub fn SvgArc.to_arc(me: SvgArc) -> Option<Arc> {
+    Arc.from_svg_arc(me)
+}
+
+@inline
+priv fn rotate_vec(pt: Vec2, angle: f64) -> Vec2 {
+    let (s, c) = angle.sin_cos()
+    Vec2.new(pt.x * c - pt.y * s, pt.x * s + pt.y * c)
+}
+
+@inline
+priv fn sample_ellipse(radii: Vec2, x_rotation: f64, angle: f64) -> Vec2 {
+    let (s, c) = angle.sin_cos()
+    rotate_vec(Vec2.new(radii.x * c, radii.y * s), x_rotation)
+}
+
+@inline
+pub fn Arc.new(
+    center: Point,
+    radii: Vec2,
+    start_angle: f64,
+    sweep_angle: f64,
+    x_rotation: f64,
+) -> Arc {
+    Arc { center, radii, start_angle, sweep_angle, x_rotation }
+}
+
+@inline
+pub fn Arc.reversed(me: Arc) -> Arc {
+    Arc {
+        center: me.center,
+        radii: me.radii,
+        start_angle: me.start_angle + me.sweep_angle,
+        sweep_angle: -me.sweep_angle,
+        x_rotation: me.x_rotation,
+    }
+}
+
+@inline
+priv fn Arc.angle_at(me: Arc, t: f64) -> f64 {
+    me.start_angle + me.sweep_angle * t
+}
+
+@inline
+pub fn Arc.eval(me: Arc, t: f64) -> Point {
+    me.center.add_vec(sample_ellipse(me.radii, me.x_rotation, me.angle_at(t)))
+}
+
+@inline
+pub fn Arc.start(me: Arc) -> Point {
+    me.eval(0.0)
+}
+
+@inline
+pub fn Arc.end(me: Arc) -> Point {
+    me.eval(1.0)
+}
+
+@inline
+pub fn Arc.subsegment(me: Arc, range: RangeF64) -> Arc {
+    Arc {
+        center: me.center,
+        radii: me.radii,
+        start_angle: me.angle_at(range.start),
+        sweep_angle: me.sweep_angle * (range.end - range.start),
+        x_rotation: me.x_rotation,
+    }
+}
+
+/// Create a zero-allocation iterator producing cubic `PathEl.CurveTo` segments approximating `self`.
+pub fn Arc.append_iter(me: Arc, tolerance: f64) -> ArcAppendIter {
+    let sign = me.sweep_angle.signum()
+    let scaled_err = me.radii.x.max(me.radii.y) / tolerance
+    let n_err = (1.1163 * scaled_err).pow(1.0 / 6.0).max(3.999_999)
+    let nf = (n_err * me.sweep_angle.abs() * (1.0 / std.f64.TAU)).ceil()
+    let angle_step = me.sweep_angle / nf
+    let n: u64 = if nf.is_finite() && nf > 0.0 { nf.to_u64() } else { 0u64 }
+    let arm_len = (4.0 / 3.0) * (0.25 * angle_step).abs().tan() * sign
+    let angle0 = me.start_angle
+    let p0 = sample_ellipse(me.radii, me.x_rotation, angle0)
+    ArcAppendIter {
+        idx: 0u64,
+        center: me.center,
+        radii: me.radii,
+        x_rotation: me.x_rotation,
+        n,
+        arm_len,
+        angle_step,
+        p0,
+        angle0,
+    }
+}
+
+/// Advance the `ArcAppendIter`, returning the next `PathEl.CurveTo` or `.None`.
+pub fn ArcAppendIter.next(mut me: ArcAppendIter) -> Option<PathEl> {
+    if me.idx >= me.n {
+        return .None
+    }
+    let angle1 = me.angle0 + me.angle_step
+    let p0 = me.p0
+    let p1 = p0.add(
+        sample_ellipse(me.radii, me.x_rotation, me.angle0 + std.f64.HALF_PI)
+            .mul(me.arm_len),
+    )
+    let p3 = sample_ellipse(me.radii, me.x_rotation, angle1)
+    let p2 = p3.sub(
+        sample_ellipse(me.radii, me.x_rotation, angle1 + std.f64.HALF_PI)
+            .mul(me.arm_len),
+    )
+    me.angle0 = angle1
+    me.p0 = p3
+    me.idx += 1u64
+    .Some(.CurveTo(
+        me.center.add_vec(p1),
+        me.center.add_vec(p2),
+        me.center.add_vec(p3),
+    ))
+}
+
+/// Convert this `Arc` into cubic Bézier control triples `(p1, p2, p3)` without allocating.
+pub fn Arc.to_cubic_beziers(me: Arc, tolerance: f64, cb: (Point, Point, Point) -> ()) {
+    let it = me.append_iter(tolerance)
+    loop {
+        match it.next() {
+            .Some(.CurveTo(p1, p2, p3)) => cb(p1, p2, p3),
+            _ => break,
+        }
+    }
+}
+
+/// Convert an SVG endpoint-parameterized `SvgArc` to a center-parameterized `Arc`
+/// following SVG 1.1 Appendix F.6.5/F.6.6 (radii scaling included).
+/// Returns `.None` if the arc degenerates to a straight line.
+pub fn Arc.from_svg_arc(arc: SvgArc) -> Option<Arc> {
+    if arc.is_straight_line() {
+        return .None
+    }
+    let rx = arc.radii.x.abs()
+    let ry = arc.radii.y.abs()
+    let xr = arc.x_rotation % std.f64.TAU
+    let (sin_phi, cos_phi) = xr.sin_cos()
+    let hd_x = (arc.from.x - arc.to.x) * 0.5
+    let hd_y = (arc.from.y - arc.to.y) * 0.5
+    let hs_x = (arc.from.x + arc.to.x) * 0.5
+    let hs_y = (arc.from.y + arc.to.y) * 0.5
+
+    // F.6.5.1
+    let px = cos_phi * hd_x + sin_phi * hd_y
+    let py = -sin_phi * hd_x + cos_phi * hd_y
+
+    // F.6.6.2: scale up radii if too small
+    let rf = (px * px) / (rx * rx) + (py * py) / (ry * ry)
+    if rf > 1.0 {
+        let scale = rf.sqrt()
+        rx *= scale
+        ry *= scale
+    }
+
+    let rxry = rx * ry
+    let rxpy = rx * py
+    let rypx = ry * px
+    let sum_of_sq = rxpy * rxpy + rypx * rypx
+    if sum_of_sq == 0.0 {
+        return .None
+    }
+
+    // F.6.5.2
+    let sign_coe = if arc.large_arc == arc.sweep { -1.0 } else { 1.0 }
+    let coe = sign_coe * ((rxry * rxry - sum_of_sq) / sum_of_sq).abs().sqrt()
+    let transformed_cx = coe * rxpy / ry
+    let transformed_cy = -coe * rypx / rx
+
+    // F.6.5.3
+    let center = Point.new(
+        cos_phi * transformed_cx - sin_phi * transformed_cy + hs_x,
+        sin_phi * transformed_cx + cos_phi * transformed_cy + hs_y,
+    )
+
+    let start_v = Vec2.new((px - transformed_cx) / rx, (py - transformed_cy) / ry)
+    let end_v = Vec2.new((-px - transformed_cx) / rx, (-py - transformed_cy) / ry)
+    let start_angle = start_v.atan2()
+    let sweep_angle = (end_v.atan2() - start_angle) % std.f64.TAU
+    if arc.sweep && sweep_angle < 0.0 {
+        sweep_angle += std.f64.TAU
+    } else if !arc.sweep && sweep_angle > 0.0 {
+        sweep_angle -= std.f64.TAU
+    }
+    .Some(Arc {
+        center,
+        radii: Vec2.new(rx, ry),
+        start_angle,
+        sweep_angle,
+        x_rotation: arc.x_rotation,
+    })
+}
+
+pub fn Arc.transform(me: Arc, affine: Affine) -> Arc {
+    let ellipse = Ellipse.new(me.center, me.radii, me.x_rotation).transform(affine)
+    let (radii, rot) = ellipse.radii_and_rotation()
+    Arc {
+        center: ellipse.center(),
+        radii,
+        start_angle: me.start_angle,
+        sweep_angle: me.sweep_angle,
+        x_rotation: rot,
+    }
+}
+
+@inline
+pub fn Arc.area(me: Arc) -> f64 {
+    std.f64.PI * me.radii.x * me.radii.y
+}
+
+pub fn Arc.perimeter(me: Arc, accuracy: f64) -> f64 {
+    let total: f64 = 0.0
+    let prev = me.start()
+    me.to_cubic_beziers(0.1) { p1, p2, p3 =>
+        total += CubicBez.new(prev, p1, p2, p3).arclen(accuracy)
+        prev = p3
+    }
+    total
+}
+
+pub fn Arc.bounding_box(me: Arc) -> Rect {
+    let has_bb: bool = false
+    let bb = Rect.ZERO
+    let prev = me.start()
+    me.to_cubic_beziers(0.1) { p1, p2, p3 =>
+        let seg_bb = CubicBez.new(prev, p1, p2, p3).bounding_box()
+        if has_bb {
+            bb = bb.union(seg_bb)
+        } else {
+            bb = seg_bb
+            has_bb = true
+        }
+        prev = p3
+    }
+    bb
+}
+
+pub fn Arc.to_path(me: Arc, tolerance: f64) -> BezPath {
+    let p = BezPath.with_capacity(6u64)
+    p.move_to(me.start())
+    me.to_cubic_beziers(tolerance) { p1, p2, p3 => p.curve_to(p1, p2, p3) }
+    p
+}

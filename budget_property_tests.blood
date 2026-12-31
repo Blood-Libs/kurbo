@@ -1,0 +1,288 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs and `std.Tape` property/fuzz tests
+/// for `kurbo`.
+namespace kurbo
+
+// ===========================================================================
+// 1. `@budget(max_heap_allocs: 0)` Zero-Allocation Proofs
+// ===========================================================================
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_quad_and_cubic_calculus() -> f64 {
+    let q = QuadBez.new(Point.new(0.0, 0.0), Point.new(30.0, 80.0), Point.new(100.0, 10.0))
+    let (ql, qr) = q.subdivide()
+    let q_len = q.arclen(1e-6)
+    let q_inv = q.inv_arclen(q_len * 0.5, 1e-6)
+    let q_area = q.signed_area()
+    let q_bb = q.bounding_box()
+    let q_near = q.nearest(Point.new(40.0, 35.0), 1e-6)
+    let probe = Line.new(Point.new(-10.0, 25.0), Point.new(110.0, 25.0))
+    let q_hits = q.intersect_line(probe)
+    let q_flat_cnt: u64 = 0u64
+    q.flatten(0.25) { _ => q_flat_cnt += 1u64 }
+
+    let c = CubicBez.new(
+        Point.new(0.0, 0.0),
+        Point.new(25.0, 120.0),
+        Point.new(75.0, -40.0),
+        Point.new(100.0, 30.0),
+    )
+    let (cl, cr) = c.subdivide()
+    let c_len = c.arclen(1e-6)
+    let c_inv = c.inv_arclen(c_len * 0.4, 1e-6)
+    let c_area = c.signed_area()
+    let c_bb = c.bounding_box()
+    let c_ext = c.extrema()
+    let c_inf = c.inflections()
+    let c_tan = c.tangents_to_point(Point.new(50.0, 80.0))
+    let c_near = c.nearest(Point.new(45.0, 20.0), 1e-6)
+    let c_hits = c.intersect_line(probe)
+    let c_quad_cnt: u64 = 0u64
+    c.to_quads(0.1) { _, _, _ => c_quad_cnt += 1u64 }
+    let c_flat_cnt: u64 = 0u64
+    c.flatten(0.25) { _ => c_flat_cnt += 1u64 }
+
+    let aff = Affine.rotate(0.37).then_scale(1.25).then_translate(Vec2.new(12.0, -7.0))
+    let aff_inv = aff.inverse()
+    let c_tx = c.transform(aff).transform(aff_inv)
+    let _ = aff.transform_rect_bbox(c_bb)
+    let _ = ql.eval(0.5)
+    let _ = qr.eval(0.5)
+    let _ = cl.eval(0.5)
+    let _ = cr.eval(0.5)
+    let _ = c_tx.eval(0.5)
+
+    q_len + q_inv + q_area + q_bb.area() + q_near.distance_sq + q_hits.len.to_f64()
+        + q_flat_cnt.to_f64() + c_len + c_inv + c_area + c_bb.area() + c_ext.len.to_f64()
+        + c_inf.len.to_f64() + c_tan.len.to_f64() + c_near.distance_sq + c_hits.len.to_f64()
+        + c_quad_cnt.to_f64() + c_flat_cnt.to_f64()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_svg_arc_conversion() -> f64 {
+    let sa = SvgArc {
+        from: Point.new(10.0, 20.0),
+        to: Point.new(95.0, 60.0),
+        radii: Vec2.new(40.0, 25.0),
+        x_rotation: to_radians(25.0),
+        large_arc: true,
+        sweep: true,
+    }
+    let .Some(arc) = Arc.from_svg_arc(sa) else { return 0.0 }
+    let segs: u64 = 0u64
+    let sum_x: f64 = 0.0
+    arc.to_cubic_beziers(0.1) { p1, p2, p3 =>
+        segs += 1u64
+        sum_x += p1.x + p2.x + p3.x
+    }
+    let perim = arc.perimeter(1e-4)
+    let bb = arc.bounding_box()
+    segs.to_f64() + sum_x + perim + bb.area()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_bezpath_queries(path: BezPath) -> f64 {
+    let a = path.area()
+    let p = path.perimeter(1e-4)
+    let bb = path.bounding_box()
+    let cb = path.control_box()
+    let w1 = path.winding(Point.new(50.0, 50.0))
+    let w2 = path.winding(Point.new(-100.0, -100.0))
+    let c1 = if path.contains(Point.new(50.0, 50.0)) { 1.0 } else { 0.0 }
+    let flat_count: u64 = 0u64
+    path.flatten(0.25) { _ => flat_count += 1u64 }
+    a + p + bb.area() + cb.area() + w1.to_f64() + w2.to_f64() + c1 + flat_count.to_f64()
+}
+
+test "budget_zero_alloc_bezier_calculus" {
+    let score = proof_zero_alloc_quad_and_cubic_calculus()
+    assert score.is_finite() && score > 100.0
+}
+
+test "budget_zero_alloc_svg_arc_conversion" {
+    let score = proof_zero_alloc_svg_arc_conversion()
+    assert score.is_finite() && score > 100.0
+}
+
+test "budget_zero_alloc_bezpath_queries" {
+    let path = BezPath.from_svg(
+        "M 10 10 L 90 10 C 110 10 110 90 90 90 Q 50 110 10 90 A 40 40 0 0 1 10 10 Z"
+    )?
+    let score = proof_zero_alloc_bezpath_queries(path)
+    assert score.is_finite()
+}
+
+// ===========================================================================
+// 2. `std.Tape` Property & Fuzz Tests
+// ===========================================================================
+
+priv fn draw_coord(mut t: std.Tape) -> f64 {
+    // Deterministic finite coordinates in [-50.0, 50.0] with 0.25 step
+    (t.pick(401u64).to_f64() - 200.0) * 0.25
+}
+
+priv fn draw_point(mut t: std.Tape) -> Point {
+    Point.new(draw_coord(mut t), draw_coord(mut t))
+}
+
+test "prop_cubic_subdivide_continuity_arclen_and_area" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let c = CubicBez.new(
+        draw_point(mut t),
+        draw_point(mut t),
+        draw_point(mut t),
+        draw_point(mut t),
+    )
+    let (left, right) = c.subdivide()
+    assert left.end() == right.start()
+    assert left.start() == c.start()
+    assert right.end() == c.end()
+    assert left.end().sub(c.eval(0.5)).hypot() < 1e-11
+
+    let full_len = c.arclen(1e-6)
+    let split_len = left.arclen(1e-6) + right.arclen(1e-6)
+    assert (full_len - split_len).abs() < 1e-4
+
+    let full_area = c.signed_area()
+    let split_area = left.signed_area() + right.signed_area()
+    assert (full_area - split_area).abs() < 1e-9
+}
+
+test "prop_quad_raise_equivalence" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let q = QuadBez.new(draw_point(mut t), draw_point(mut t), draw_point(mut t))
+    let c = q.raise()
+    let i: u64 = 0u64
+    while i <= 8u64 {
+        let u = i.to_f64() * 0.125
+        assert q.eval(u).sub(c.eval(u)).hypot() < 1e-10
+        i += 1u64
+    }
+    assert (q.arclen(1e-6) - c.arclen(1e-6)).abs() < 1e-4
+    assert (q.signed_area() - c.signed_area()).abs() < 1e-9
+    let qb = q.bounding_box()
+    let cb = c.bounding_box()
+    assert (qb.x0 - cb.x0).abs() < 1e-9
+    assert (qb.y0 - cb.y0).abs() < 1e-9
+    assert (qb.x1 - cb.x1).abs() < 1e-9
+    assert (qb.y1 - cb.y1).abs() < 1e-9
+}
+
+test "prop_affine_inverse_identity" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let angle = (t.pick(360u64).to_f64()) * (std.f64.PI / 180.0)
+    let sx = (t.pick(40u64).to_f64() + 5.0) * 0.1
+    let sy = (t.pick(40u64).to_f64() + 5.0) * 0.1
+    let skew_x = (t.pick(21u64).to_f64() - 10.0) * 0.05
+    let tx = draw_coord(mut t)
+    let ty = draw_coord(mut t)
+    let a = Affine.scale_non_uniform(sx, sy)
+        .then_skew(skew_x, 0.0)
+        .then_rotate(angle)
+        .then_translate(Vec2.new(tx, ty))
+    let inv = a.inverse()
+    let prod = a.mul(inv)
+    let id = Affine.IDENTITY
+    let k: u64 = 0u64
+    while k < 6u64 {
+        assert (prod.coeffs[k] - id.coeffs[k]).abs() < 1e-9
+        k += 1u64
+    }
+    let pt = draw_point(mut t)
+    let rt = inv.transform_point(a.transform_point(pt))
+    assert rt.sub(pt).hypot() < 1e-9
+}
+
+test "prop_bounding_box_contains_samples_and_nearest_optimal" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let c = CubicBez.new(
+        draw_point(mut t),
+        draw_point(mut t),
+        draw_point(mut t),
+        draw_point(mut t),
+    )
+    let bb = c.bounding_box()
+    let query = draw_point(mut t)
+    let nr = c.nearest(query, 1e-6)
+    assert nr.t >= 0.0 && nr.t <= 1.0
+    assert nr.distance_sq >= 0.0
+    let i: u64 = 0u64
+    while i <= 16u64 {
+        let u = i.to_f64() / 16.0
+        let pt = c.eval(u)
+        assert pt.x >= bb.x0 - 1e-9 && pt.x <= bb.x1 + 1e-9
+        assert pt.y >= bb.y0 - 1e-9 && pt.y <= bb.y1 + 1e-9
+        let d2 = pt.distance_squared(query)
+        assert nr.distance_sq <= d2 + 1e-4
+        i += 1u64
+    }
+}
+
+test "prop_svg_roundtrip_random_segments" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let n_segs = t.pick(8u64) + 1u64
+    let segs = Vec.with_capacity<PathSeg>(n_segs)
+    let has_pos: bool = false
+    let pos = Point.ZERO
+    let i: u64 = 0u64
+    while i < n_segs {
+        let follow = has_pos && t.pick(2u64) == 1u64
+        let p0 = if follow { pos } else { draw_point(mut t) }
+        let kind = t.pick(3u64)
+        let seg: PathSeg = if kind == 0u64 {
+            .Line(Line.new(p0, draw_point(mut t)))
+        } else if kind == 1u64 {
+            .Quad(QuadBez.new(p0, draw_point(mut t), draw_point(mut t)))
+        } else {
+            .Cubic(CubicBez.new(p0, draw_point(mut t), draw_point(mut t), draw_point(mut t)))
+        }
+        pos = seg.end()
+        has_pos = true
+        segs.push(seg)
+        i += 1u64
+    }
+    let path = BezPath.from_path_segments(segs.view_of())
+    let svg_str = path.to_svg()
+    let reparsed = BezPath.from_svg(svg_str)?
+    let out_segs = reparsed.segments()
+    assert out_segs.len() == segs.len()
+    let j: u64 = 0u64
+    while j < segs.len() {
+        assert out_segs[j] == segs[j]
+        j += 1u64
+    }
+}
+
+test "prop_svg_hostile_input_resilience" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let alpha: str = "MmLlHhVvCcSsQqTtAaZz0123456789.,-+eE \t\nX@!?"
+    let ab: [u8] = alpha
+    let alen = ab.len()
+    let len = t.pick(48u64)
+    let buf = std.bytes.Bytes.with_capacity(len)
+    let i: u64 = 0u64
+    while i < len {
+        buf.push_byte(ab[t.pick(alen)])
+        i += 1u64
+    }
+    let parsed: Option<BezPath> = try {
+        .Some(BezPath.from_svg_bytes(buf.view_of())?)
+    } catch {
+        SvgParseError.Wrong
+            | SvgParseError.UnexpectedEof
+            | SvgParseError.UnknownCommand(_)
+            | SvgParseError.UninitializedPath => .None,
+    }
+    let handled: bool = true
+    if parsed is .Some(p) {
+        // Must never trap even on bizarre parsed paths
+        let segs = p.segment_count()
+        let _ = p.control_box()
+        if p.is_finite() {
+            let _ = p.area()
+            let _ = p.bounding_box()
+            let _ = p.winding(Point.new(0.5, 0.5))
+        }
+        handled = segs <= p.len() + 1u64
+    }
+    assert handled
+}
