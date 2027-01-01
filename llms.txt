@@ -1,0 +1,27 @@
+# kurbo (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep 2D computational curves & Bezier geometry: QuadBez, CubicBez, Arc, BezPath, SVG path d codec, Gauss-Legendre arclen, nearest-point, extrema/inflections, @budget(max_heap_allocs: 0) & kurbo 0.13.2 parity
+
+- Version: v0.1.0
+- Package name: kurbo
+- Install: `blood pkg add github:Blood-Libs/kurbo@v0.1.0`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Geospatial & Geometry
+- Repository: https://github.com/Blood-Libs/kurbo
+- Docs: https://blood-libs.github.io/kurbo/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.871 ms vs Rust 0.765 ms (0.88x Rust/Blood)
+- WASM32: Blood 1.092 ms vs Rust 1.948 ms
+- Native ELF: Blood 244.1 KiB vs Rust 410.9 KiB (-41%)
+- Peak RSS: Blood 2180 KiB vs Rust 2180 KiB (0%)
+
+## Modules (6 source files, 7783 LOC, 12 pub fn)
+- `bezpath.blood` (976 LOC, 2 pub fn, 3 pub types)
+- `common.blood` (1118 LOC, 9 pub fn, 17 pub types)
+- `curves.blood` (1543 LOC, 1 pub fn, 7 pub types)
+- `primitives.blood` (1001 LOC, 0 pub fn, 17 pub types)
+- `shapes.blood` (1461 LOC, 0 pub fn, 12 pub types)
+- `svg.blood` (378 LOC, 0 pub fn, 1 pub types)
