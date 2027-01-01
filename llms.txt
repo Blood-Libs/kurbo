@@ -25,3 +25,6 @@
 - `primitives.blood` (1001 LOC, 0 pub fn, 17 pub types)
 - `shapes.blood` (1461 LOC, 0 pub fn, 12 pub types)
 - `svg.blood` (378 LOC, 0 pub fn, 1 pub types)
+
+## Funding & Maintenance
+Blood-Libs is maintained and sponsored by Nerd Ofertas (https://nerdofertas.com/sobre, https://nerdofertas.com/).
